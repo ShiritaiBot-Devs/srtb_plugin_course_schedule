@@ -263,6 +263,19 @@ class RichHostTests(PluginCase):
         self.assertEqual(self.downloads, [("100", segment, 2 * 1024 * 1024)])
         self.assertEqual((self.fetched, self.bot.calls), ([], []))
 
+    def test_feishu_file_segments_import_through_the_host(self) -> None:
+        # Feishu events carry OneBot-style segments with a file key (ShiritaiBot main b9ad6da).
+        segment = {"type": "file", "data": {"key": "file_v3_abc", "name": "fall.ics", "message_id": "om_1"}}
+        event = MessageEvent(
+            session="feishu:group:oc_1", text="", sender_id="ou_1", sender_name="Ada", platform="feishu",
+            adapter="feishu-main", group_id="oc_1", channel_ref="feishu:group:oc_1", is_wake=False, segments=[segment],
+        )
+        self.listen(event)
+        self.assertEqual(event.sent, ["Saved the schedule of Ada (ou_1): 1 event."])
+        self.assertEqual(self.downloads, [("ou_1", segment, 2 * 1024 * 1024)])
+        # No group roles on Feishu: only the owner manages there.
+        self.assertFalse(self.plugin._actor(event).is_manager)
+
     def test_host_errors_reach_the_user(self) -> None:
         event = self.event(segments=[{"type": "file", "data": {"name": "broken.ics"}}])
         self.listen(event)
