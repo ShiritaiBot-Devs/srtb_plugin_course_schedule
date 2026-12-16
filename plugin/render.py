@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -612,11 +613,17 @@ def _write_avatar_cache(path: Path, avatar: Image.Image) -> None:
 
 
 def _remember_avatar(key: tuple[str, int], avatar: Image.Image, now: float, ttl: float) -> None:
-    """Keep one avatar in memory until ``now + ttl``, evicting the oldest first."""
-    while len(_AVATAR_MEMORY_CACHE) >= _AVATAR_MEMORY_CACHE_MAX:
-        oldest = min(_AVATAR_MEMORY_CACHE, key=lambda item: _AVATAR_MEMORY_CACHE[item][0])
-        _AVATAR_MEMORY_CACHE.pop(oldest, None)
-    _AVATAR_MEMORY_CACHE[key] = (now + ttl, avatar)
+    """Keep one avatar in memory until ``now + ttl``, evicting the oldest first.
+
+    Renders run in worker threads and prefetch avatars in a pool, so the
+    eviction scan holds a lock: ``min()`` over a dict another thread is
+    inserting into raises "dictionary changed size during iteration".
+    """
+    with _AVATAR_LOCK:
+        while len(_AVATAR_MEMORY_CACHE) >= _AVATAR_MEMORY_CACHE_MAX:
+            oldest = min(_AVATAR_MEMORY_CACHE, key=lambda item: _AVATAR_MEMORY_CACHE[item][0])
+            _AVATAR_MEMORY_CACHE.pop(oldest, None)
+        _AVATAR_MEMORY_CACHE[key] = (now + ttl, avatar)
 
 
 def _fetch_avatar(user_id: str, size: int, context: RenderContext) -> Image.Image:
@@ -674,12 +681,14 @@ AVATAR_FAILURE_TTL_SECONDS = 10 * 60
 # In-memory layer of the avatar cache: (user_id, size) -> (expiry, image).
 _AVATAR_MEMORY_CACHE: dict[tuple[str, int], tuple[float, Image.Image]] = {}
 _AVATAR_MEMORY_CACHE_MAX = 512
+_AVATAR_LOCK = threading.Lock()
 _QQ_NUMBER = re.compile(r"[1-9][0-9]{4,11}")
 
 
 def clear_avatar_memory() -> None:
     """Drop the in-memory avatars (the plugin calls it from ``terminate``)."""
-    _AVATAR_MEMORY_CACHE.clear()
+    with _AVATAR_LOCK:
+        _AVATAR_MEMORY_CACHE.clear()
 
 
 # Output format: JPEG keeps the encoder fast (several times quicker than PNG on

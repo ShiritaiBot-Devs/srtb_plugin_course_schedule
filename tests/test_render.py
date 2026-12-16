@@ -162,6 +162,37 @@ class AvatarCacheTests(unittest.TestCase):
             len(render._AVATAR_MEMORY_CACHE), render._AVATAR_MEMORY_CACHE_MAX
         )
 
+    def test_the_memory_cache_survives_concurrent_writers_at_capacity(self) -> None:
+        import threading
+        from unittest import mock
+
+        avatar = render._fallback_avatar("1", 8)
+        failures: list[BaseException] = []
+
+        def writer(offset: int) -> None:
+            try:
+                for index in range(300):
+                    render._remember_avatar((str(offset * 1000 + index), 8), avatar, time.time(), 60)
+            except BaseException as exc:  # noqa: BLE001
+                failures.append(exc)
+
+        import sys
+
+        # Switch threads often so the old unlocked eviction fails every time.
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            with mock.patch.object(render, "_AVATAR_MEMORY_CACHE_MAX", 16):
+                threads = [threading.Thread(target=writer, args=(offset,)) for offset in range(8)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+        finally:
+            sys.setswitchinterval(interval)
+        self.assertEqual(failures, [])
+        self.assertLessEqual(len(render._AVATAR_MEMORY_CACHE), 16)
+
     def test_prune_removes_expired_avatars_and_orphan_temp_files(self) -> None:
         import os
         import tempfile

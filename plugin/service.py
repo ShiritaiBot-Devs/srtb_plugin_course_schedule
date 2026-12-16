@@ -473,7 +473,14 @@ class CourseScheduleService:
             }
         }
         base_ics = str(source.get("ics") or "")
-        ics_text = await asyncio.to_thread(_serialize_schedule_ics, events, base_ics)
+        try:
+            ics_text = await asyncio.to_thread(_serialize_schedule_ics, events, base_ics)
+        except UserError:
+            raise
+        except Exception as exc:
+            # A hand-edited backup can hold values icalendar refuses (a bad
+            # RRULE, for example); skip that member instead of failing the import.
+            raise UserError("ics.invalid") from exc
         info.update(
             {
                 # The current name wins, so restoring a backup does not undo a
@@ -514,19 +521,19 @@ class CourseScheduleService:
     async def export(self, actor: Actor, query: str) -> Export | str:
         """``/export_schedule [member|all] [ics|backup]``."""
         words = [word for word in str(query or "").split() if word]
-        archive_format = ""
-        for word in list(words):
-            if word.lower() in {EXPORT_FORMAT_ICS, EXPORT_FORMAT_BACKUP, "备份"}:
-                archive_format = EXPORT_FORMAT_BACKUP if word.lower() != EXPORT_FORMAT_ICS else EXPORT_FORMAT_ICS
-                words.remove(word)
+        # "backup" only exists for the whole chat; "ics" is the default format
+        # and alone still means the sender's own file.
+        backup = any(word.lower() in {EXPORT_FORMAT_BACKUP, "备份"} for word in words)
+        words = [w for w in words if w.lower() not in {EXPORT_FORMAT_ICS, EXPORT_FORMAT_BACKUP, "备份"}]
+        archive_format = EXPORT_FORMAT_BACKUP if backup else EXPORT_FORMAT_ICS
         person = " ".join(words).lstrip("@")
         members = await self.members(actor)
         if not members:
             return self.t("schedule.noneInChat")
-        if _is_all_query(person) or archive_format:
+        if _is_all_query(person) or backup:
             if not actor.is_manager:
                 return self.t("export.allNeedsManager")
-            return await self._export_scope(actor.scope, members, archive_format or EXPORT_FORMAT_ICS)
+            return await self._export_scope(actor.scope, members, archive_format)
         if not person and actor.mentions:
             person = actor.mentions[0][0]
         ids, error = self._member_ids(members, person, actor.sender_id)

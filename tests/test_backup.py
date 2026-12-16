@@ -123,6 +123,9 @@ class IcsBundleExportTests(ArchiveTestCase):
             self.assertIn("需要管理员", denied)
             missing = await self.service.export(self.in_scope("group:1"), "999")
             self.assertIn("没有找到成员", missing)
+            # "ics" alone is only the format: a member still gets their own file.
+            own = await self.service.export(self.in_scope("group:1", manager=False), "ics")
+            self.assertEqual(own.filename, "schedule100.ics")
             # Any member may export one member's .ics: course_find already shows it.
             other = await self.service.export(self.in_scope("group:1", "200", manager=False), "小明")
             self.assertEqual(other.filename, "schedule100.ics")
@@ -405,6 +408,23 @@ class BackupArchiveTests(ArchiveTestCase):
             self.assertEqual(
                 [(row["user_id"], row["day"], row["kind"]) for row in markers], [("100", "2026-10-13", "holiday")]
             )
+
+        self.run_async(scenario())
+
+    def test_a_backup_member_with_an_unreadable_rule_is_skipped(self) -> None:
+        async def scenario() -> None:
+            await self._source_scope()
+            content = await self._backup()
+            with _open_zip(content) as archive:
+                entries = {name: archive.read(name) for name in archive.namelist()}
+            record = json.loads(entries["members/schedule200.json"])
+            record["events"][0].pop("RAW_ICAL", None)
+            record["events"][0]["RRULE"] = "FREQ=;;;BYDAY=ZZ"
+            entries["members/schedule200.json"] = json.dumps(record).encode("utf-8")
+            tampered = backup._zip_bytes(list(entries.items()), backup.datetime(2026, 9, 21, 12, 0, 0))
+            summary = await self.service.import_archive(self.in_scope("group:2"), "b.zip", tampered)
+            self.assertIn("已导入 1 位成员", summary)
+            self.assertIn("schedule200.json（不是有效的 iCalendar 文件。）", summary)
 
         self.run_async(scenario())
 

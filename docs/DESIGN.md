@@ -170,7 +170,10 @@ whole test suite passes on dateutil 3.0.0.
 
 The original bundles 45 MB of fonts (Noto Sans CJK SC Regular + Bold, 33 MB; Noto Color Emoji,
 10 MB; Noto Emoji, 1 MB). The store downloads a zip of the repository tree, so this is the
-plugin's install size. Decision:
+plugin's install size, and both the store and ShiritaiBot's WebUI installer refuse archives over
+20 MiB (`MAX_ARCHIVE` in `plugin-store-web/src/zip.ts` and `plugin/core/packages.py`): the
+original could not be installed at all. After the change below the repository zip is 8.0 MB.
+Decision:
 
 - Subset Noto Sans CJK SC Regular and Bold with `fonttools` to Latin, general punctuation, CJK
   symbols, full-width forms, kana, the 6,763 hanzi of GB 2312, the traditional hanzi of Big5
