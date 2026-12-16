@@ -260,6 +260,9 @@ Against ShiritaiBot `main` (`caf09bf`, 0.7.1) with a throwaway home:
 - `shiritaibot run` with WebUI chat: a pasted `.ics` was imported, `/课表 明天` answered in Chinese,
   and after `/lang en`, `/classes tomorrow` and `/class_rank this month` answered in English.
 
+Repeated on 2026-12-17 against a freshly fetched `main` (`b019112`), with the review fixes:
+the same results, and no tracebacks in the server log.
+
 Not tested against a live QQ account: file downloads, `@` segments, group roles and
 `get_group_member_list` were exercised with a fake OneBot client only.
 
@@ -290,7 +293,7 @@ on the previous code:
 
 Also fixed in my own pass: `/export_schedule ics` alone refused ordinary members, the avatar cache
 could raise when two renders evicted at once (also in the original), and a backup member that
-cannot be serialized fails the whole import.
+could not be serialized failed the whole import (now that member is skipped with a reason).
 
 Kept on purpose: `course_edit` is `chat=True`. PLUGINS.en.md describes `chat=True` for read-only
 tools, but group chats run in chat mode, and without it group members could not edit their own
