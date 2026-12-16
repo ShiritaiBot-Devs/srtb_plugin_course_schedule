@@ -157,7 +157,9 @@
     "badTime": "Couldn't read the iCalendar time {value}.",
     "empty": "The .ics is empty; nothing was saved.",
     "tooLarge": "The .ics is larger than {limit} MiB; nothing was saved.",
-    "noEvents": "The .ics has no events; nothing was saved."
+    "noEvents": "The .ics has no events; nothing was saved.",
+    "badRule": "The repeat rule (RRULE) of \"{course}\" can't be read; nothing was saved.",
+    "ruleTooFrequent": "\"{course}\" repeats {frequency}, which is too often; only daily, weekly, monthly or yearly repeats are supported."
   },
   "archive": {
     "tooManyEntries": "The .zip holds too many files (at most {limit}).",
@@ -200,9 +202,13 @@
     "allNeedsManager": "Exporting the whole chat needs a manager (group owner, group admin or the bot owner).",
     "calendarName": "{name}'s classes",
     "textFallback": "The plugin can't send files yet. Here is {file}; save it as a .ics file:",
-    "savedFallback": "The plugin can't send files yet. The export was saved on the server: {file} ({members} members, {events} events, kept for an hour).",
+    "savedFallback": "The plugin can't send files yet. The export was saved on the server: {file} ({members}, {events}, kept for an hour).",
     "icsReadme": "This archive was exported by the ShiritaiBot course schedule plugin: one .ics file per member.\n\n- File names follow the schedule<QQ number>.ics convention: import them into a phone or computer calendar, or send one to the chat with /import_schedule to restore it for that member.\n- The QQ number in the file name decides whose schedule it is, so importing for another member needs a manager.\n- manifest.json records the export time, the source chat and the member list.\n- Days off and make-up days are not in the .ics files; for a complete restore, use /export_schedule all backup.\n",
-    "backupReadme": "This archive is a raw data backup of the ShiritaiBot course schedule plugin. Don't edit it by hand.\n\n- members/schedule<QQ number>.json  each member's stored data (field values and the original events, so properties such as RDATE/EXDATE are restored too)\n- day_overrides.json  days off and make-up days\n- manifest.json  export time, source chat and member list\n\nTo restore it, a manager replies to this archive in the chat with /import_schedule: the members in the backup get their courses and markers back as they were, markers missing from the backup are removed, and nicknames stay as they are.\n"
+    "backupReadme": "This archive is a raw data backup of the ShiritaiBot course schedule plugin. Don't edit it by hand.\n\n- members/schedule<QQ number>.json  each member's stored data (field values and the original events, so properties such as RDATE/EXDATE are restored too)\n- day_overrides.json  days off and make-up days\n- manifest.json  export time, source chat and member list\n\nTo restore it, a manager replies to this archive in the chat with /import_schedule: the members in the backup get their courses and markers back as they were, markers missing from the backup are removed, and nicknames stay as they are.\n",
+    "memberCount_one": "{count} member",
+    "memberCount_other": "{count} members",
+    "eventCount_one": "{count} event",
+    "eventCount_other": "{count} events"
   },
   "missing": {
     "groupOnly": "This only works in a group chat.",
@@ -273,7 +279,8 @@
     "badWeekday": "A weekday value must be Monday to Sunday, for example Monday, Mon or 1.",
     "badDuration": "A duration value must be a number of minutes, for example 90.",
     "badRange": "Couldn't read time_range. Use today, YYYY-MM-DD, YYYY-MM-DD..YYYY-MM-DD, or a full date-time range.",
-    "rangeReversed": "The end of time_range must be later than its start."
+    "rangeReversed": "The end of time_range must be later than its start.",
+    "rangeTooLong": "time_range can be at most {limit} days; narrow it."
   },
   "edit": {
     "badAction": "action must be create, update or delete.",
@@ -296,6 +303,7 @@
     "updated_other": "Updated course_id={id} for {who}; they have {count} course events."
   },
   "log": {
-    "mediaFailed": "Sending the {kind} failed ({error}); replied with text instead"
+    "mediaFailed": "Sending the {kind} failed ({error}); replied with text instead",
+    "autoImportFailed": "Automatic import failed ({error})"
   }
 }

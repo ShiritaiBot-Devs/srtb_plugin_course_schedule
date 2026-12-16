@@ -142,13 +142,31 @@ class QQPlatform:
         self._roles[key] = (time.monotonic() + ROLE_CACHE_SECONDS, role)
         return role
 
-    async def message_segments(self, adapter: str, message_id: Any) -> list[dict]:
-        """Segments of a replied-to message (``get_msg``); empty when unavailable."""
+    async def message_segments(
+        self, adapter: str, message_id: Any, *, group_id: str = "", user_id: str = ""
+    ) -> list[dict]:
+        """Segments of a replied-to message (``get_msg``), only if it is from this chat.
+
+        A reply segment can carry any message ID, so the result must belong to
+        the same group, or for a private chat be that user's or the bot's own
+        message; otherwise nothing is returned.
+        """
         try:
             result = await self.call(adapter, "get_msg", {"message_id": int(str(message_id).split(":")[-1])})
         except Exception:
             return []
-        message = result.get("message") if isinstance(result, dict) else None
+        if not isinstance(result, dict):
+            return []
+        if group_id:
+            if str(result.get("group_id") or "") != str(group_id):
+                return []
+        else:
+            sender = result.get("sender") if isinstance(result.get("sender"), dict) else {}
+            author = str(result.get("user_id") or sender.get("user_id") or "")
+            bot = str(getattr(self.platform(adapter), "self_id", "") or "")
+            if result.get("group_id") or author not in {str(user_id), bot}:
+                return []
+        message = result.get("message")
         return [item for item in message if isinstance(item, dict)] if isinstance(message, list) else []
 
     # Files ----------------------------------------------------------------------

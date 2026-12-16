@@ -108,10 +108,17 @@ def _member_ics_text(info: Any, calendar_name: str) -> str:
     """Serialize one member's stored schedule, labelled for calendar clients.
 
     ``calendar_name`` becomes ``X-WR-CALNAME``, the name calendar apps show.
+    If the events cannot be serialized, the stored calendar text (the last
+    imported or saved file) is exported as it is, so one bad member never
+    breaks an export.
     """
-    return _serialize_schedule_ics(
-        _member_events(info), str((info or {}).get("ics") or ""), calendar_name
-    )
+    stored = str((info or {}).get("ics") or "")
+    try:
+        return _serialize_schedule_ics(_member_events(info), stored, calendar_name)
+    except Exception as exc:
+        if "BEGIN:VCALENDAR" in stored.upper():
+            return stored
+        raise UserError("ics.invalid") from exc
 
 
 def _unique_entry_name(name: str, used: set[str]) -> str:

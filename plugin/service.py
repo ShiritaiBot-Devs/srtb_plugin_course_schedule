@@ -40,6 +40,7 @@ from .constants import (
     MAX_DAY_OVERRIDES_PER_SCOPE,
     MAX_DESCRIPTION_CHARS,
     MAX_EVENTS_PER_FILE,
+    MAX_FIND_RANGE_DAYS,
     MAX_ICS_BYTES,
     MAX_LOCATION_CHARS,
     MAX_NAME_CHARS,
@@ -61,7 +62,7 @@ from .domain import (
 )
 from .errors import Translate, UserError
 from .files import DataPaths, write_export_file
-from .ics import _parse_schedule_ics, _serialize_schedule_ics
+from .ics import _parse_schedule_ics, _serialize_schedule_ics, check_rrule
 from .occurrences import _event_datetimes, _expand_indexed_occurrences, _member_day_overrides
 from .rank import DEFAULT_RANK_PERIOD, RANK_MAX_RANGE_DAYS, build_rank_rows
 from .render import RenderContext, _draw_rows_image, rank_status_key
@@ -88,6 +89,9 @@ class Actor:
     is_group: bool = False
     is_manager: bool = False
     mentions: tuple[tuple[str, str], ...] = ()
+    # Tools see mentions remembered from the sender's latest message, which may
+    # not be the one that started the turn, so they need the name to match.
+    exact_mentions: bool = False
 
 
 @dataclass
@@ -243,7 +247,7 @@ class CourseScheduleService:
             return named[0], None
         if len(named) > 1:
             return None, UserError("member.mentionAmbiguous")
-        if len(actor.mentions) == 1:
+        if len(actor.mentions) == 1 and not actor.exact_mentions:
             return actor.mentions[0][0], None
         return None, UserError("member.mentionNotFound")
 
@@ -361,6 +365,18 @@ class CourseScheduleService:
             "created": not current,
         }
 
+    def import_denied(self, actor: Actor, filename: str, *, archive: bool = False) -> str | None:
+        """The refusal for this import, or None; checked before anything is downloaded."""
+        if archive:
+            return None if actor.is_manager else self.t("import.archiveNeedsManager")
+        target = _member_id_from_filename(filename) or actor.sender_id
+        if target != actor.sender_id:
+            if not actor.is_group:
+                return self.t("import.privateSelfOnly")
+            if not actor.is_manager:
+                return self.t("import.othersNeedManager")
+        return None
+
     async def import_ics(self, actor: Actor, content: str, filename: str = "") -> str:
         """Import one ``.ics`` for the sender, or for the member its name carries.
 
@@ -368,11 +384,8 @@ class CourseScheduleService:
         for someone else needs a group chat and a manager, like editing.
         """
         target = _member_id_from_filename(filename) or actor.sender_id
-        if target != actor.sender_id:
-            if not actor.is_group:
-                return self.t("import.privateSelfOnly")
-            if not actor.is_manager:
-                return self.t("import.othersNeedManager")
+        if denied := self.import_denied(actor, filename):
+            return denied
         # Only the owner's own file may name the row after the sender; for
         # someone else the stored name, an @ mention or the QQ number is used.
         name = actor.sender_name if target == actor.sender_id else self._mention_name(actor, target)
@@ -391,8 +404,8 @@ class CourseScheduleService:
 
     async def import_archive(self, actor: Actor, filename: str, data: bytes) -> str:
         """Import an exported ``.zip`` into the current chat (managers only)."""
-        if not actor.is_manager:
-            return self.t("import.archiveNeedsManager")
+        if denied := self.import_denied(actor, filename, archive=True):
+            return denied
         try:
             archive = await asyncio.to_thread(_read_archive, data)
         except UserError as exc:
@@ -458,6 +471,8 @@ class CourseScheduleService:
         events = [item for item in member.get("events") or [] if isinstance(item, dict)]
         if len(events) > MAX_EVENTS_PER_FILE:
             raise UserError("ics.tooManyEvents", limit=MAX_EVENTS_PER_FILE)
+        for event in events:
+            check_rrule(str(event.get("RRULE") or ""), str(event.get("SUMMARY") or ""))
         previous = await self.store.get_member(scope, user_id)
         current = previous if isinstance(previous, dict) else {}
         source = member.get("info") if isinstance(member.get("info"), dict) else {}
@@ -547,7 +562,9 @@ class CourseScheduleService:
         content = await asyncio.to_thread(_member_ics_text, info, self.t("export.calendarName", name=name))
         filename = _member_ics_filename(user_id)
         payload = content.encode("utf-8")
-        path = await asyncio.to_thread(write_export_file, self.paths, filename, payload)
+        # Stored under a unique name so two chats exporting the same member at
+        # once never send each other's file; the visible name stays the same.
+        path = await asyncio.to_thread(write_export_file, self.paths, f"{uuid4().hex[:12]}-{filename}", payload)
         return Export(
             filename=filename,
             path=path,
@@ -582,7 +599,7 @@ class CourseScheduleService:
                 calendar_name=lambda name: by_name.get(name) or self.t("export.calendarName", name=name),
             )
         filename = f"course-schedule-{archive_format}-{_scope_slug(scope)}-{now:%Y%m%d-%H%M%S}.zip"
-        path = await asyncio.to_thread(write_export_file, self.paths, filename, content)
+        path = await asyncio.to_thread(write_export_file, self.paths, f"{uuid4().hex[:12]}-{filename}", content)
         return Export(
             filename=filename,
             path=path,
@@ -973,9 +990,13 @@ class CourseScheduleService:
         if not raw or raw.lower() in _ALL_RANGE_WORDS:
             return None
         try:
-            return _parse_time_range(raw, now.date())
+            parsed = _parse_time_range(raw, now.date())
         except UserError as exc:
             day_error = exc
+        else:
+            if (parsed[1] - parsed[0]).days > MAX_FIND_RANGE_DAYS:
+                raise UserError("find.rangeTooLong", limit=MAX_FIND_RANGE_DAYS)
+            return parsed
         # Not a day range: accept a full date-time range such as
         # 2026-09-01 08:00..2026-09-01 10:00.
         parts = [
@@ -998,6 +1019,8 @@ class CourseScheduleService:
         end = (end if end.tzinfo else end.replace(tzinfo=LOCAL_TZ)).astimezone(LOCAL_TZ)
         if end <= start:
             raise UserError("find.rangeReversed")
+        if (end - start).days > MAX_FIND_RANGE_DAYS:
+            raise UserError("find.rangeTooLong", limit=MAX_FIND_RANGE_DAYS)
         return start, end, f"{start:%Y-%m-%d %H:%M}..{end:%Y-%m-%d %H:%M}"
 
     @staticmethod
@@ -1330,7 +1353,12 @@ class CourseScheduleService:
         updated["name"] = updated.get("name") or target
         updated["events"] = events
         updated["event_count"] = len(events)
-        updated["ics"] = await asyncio.to_thread(_serialize_schedule_ics, events, str(info.get("ics") or ""))
+        try:
+            updated["ics"] = await asyncio.to_thread(_serialize_schedule_ics, events, str(info.get("ics") or ""))
+        except UserError:
+            raise
+        except Exception as exc:
+            raise UserError("ics.invalid") from exc
         updated["source"] = "ics"
         updated["updated_at"] = now
         updated["schedule_updated_at"] = now

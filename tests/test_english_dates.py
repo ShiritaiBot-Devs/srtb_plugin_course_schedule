@@ -110,8 +110,15 @@ class EnglishRangeTests(unittest.TestCase):
             time_range._parse_time_range("whenever", TODAY)
         self.assertEqual(caught.exception.key, "range.invalid")
         with self.assertRaises(errors.UserError) as caught:
-            time_range._parse_time_range("Sep 30 to Sep 1", TODAY)
+            time_range._parse_time_range("2026-09-30 to 2026-09-01", TODAY)
         self.assertEqual(caught.exception.key, "range.reversed")
+
+    def test_a_yearless_end_follows_its_start(self) -> None:
+        # Each end used to pick its own nearest year, so these came out reversed.
+        self.assertEqual(time_range._parse_time_range("9/1..1/15", date(2026, 7, 10))[2], "2026-09-01..2027-01-15")
+        self.assertEqual(time_range._parse_time_range("3/1..6/30", date(2026, 12, 16))[2], "2027-03-01..2027-06-30")
+        self.assertEqual(time_range._parse_time_range("Mar 1 to Jun 30", date(2026, 12, 16))[2], "2027-03-01..2027-06-30")
+        self.assertEqual(time_range._parse_time_range("12/20..1/5", date(2026, 12, 16))[2], "2026-12-20..2027-01-05")
 
 
 if __name__ == "__main__":

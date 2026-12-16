@@ -16,7 +16,7 @@ from icalendar import vRecur
 
 from .constants import DAY_OVERRIDE_HOLIDAY, DAY_OVERRIDE_SHIFT, LOCAL_TZ
 from .errors import Translate, UserError
-from .ics import _parse_ics_datetime_obj
+from .ics import _parse_ics_datetime_obj, check_rrule
 from .occurrences import _expand_member_occurrences, _member_day_overrides
 
 
@@ -72,6 +72,7 @@ def make_event(
             raise UserError("course.badRrule", value=rule_text) from exc
         if not parsed_rule.get("FREQ"):
             raise UserError("course.rruleNeedsFreq")
+        check_rrule(rule_text, summary)
         event["RRULE"] = rule_text
     return event
 

@@ -35,7 +35,7 @@ class FakeOneBot:
         if action == "get_group_member_info":
             return {"role": self.role}
         if action == "get_msg":
-            return {"message": self.messages.get(params["message_id"], [])}
+            return self.messages.get(params["message_id"], {})
         return {}
 
 
@@ -67,6 +67,15 @@ class PluginCase(unittest.TestCase):
             group_id="1" if group else "", channel_ref=scope, is_owner=owner, segments=segments or [],
             raw={"self_id": "999", "sender": {"role": role}},
         )
+
+    def listen(self, event: MessageEvent) -> None:
+        """Run the listener and the import task it starts, in one loop."""
+
+        async def go() -> None:
+            await self.plugin.on_message(event)
+            await asyncio.gather(*list(self.plugin._tasks))
+
+        asyncio.run(go())
 
     def reply(self, method: str, event: MessageEvent) -> list[str]:
         async def go() -> list[str]:
@@ -147,7 +156,7 @@ class AutoImportTests(PluginCase):
 
     def test_a_posted_ics_file_is_imported_and_not_passed_on(self) -> None:
         event = self.event(segments=self.file("my.ics"))
-        asyncio.run(self.plugin.on_message(event))
+        self.listen(event)
         self.assertEqual(event.sent, ["Saved the schedule of user100 (100): 1 event."])
         self.assertTrue(event.is_stopped)
         self.assertEqual(self.fetched, [CDN])
@@ -171,7 +180,7 @@ class AutoImportTests(PluginCase):
         self.assertEqual((event.sent, self.fetched), ([], []))
 
     def test_import_command_reads_a_replied_to_file(self) -> None:
-        self.bot.messages[77] = self.file("schedule200.ics")
+        self.bot.messages[77] = {"group_id": 1, "message": self.file("schedule200.ics")}
         replies = self.reply("import_schedule", self.event("/import_schedule", role="admin",
                                                           segments=[{"type": "reply", "data": {"id": "77"}}]))
         self.assertEqual(replies, ["Saved the schedule of 200 (200): 1 event."])
@@ -185,7 +194,7 @@ class AutoImportTests(PluginCase):
 
 class MediaTests(PluginCase):
     def seed(self) -> None:
-        asyncio.run(self.plugin.on_message(self.event(segments=[{"type": "file", "data": {"name": "a.ics", "url": CDN}}])))
+        self.listen(self.event(segments=[{"type": "file", "data": {"name": "a.ics", "url": CDN}}]))
 
     def test_text_until_the_host_can_send_pictures(self) -> None:
         self.seed()

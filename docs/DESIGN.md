@@ -263,7 +263,41 @@ Against ShiritaiBot `main` (`caf09bf`, 0.7.1) with a throwaway home:
 Not tested against a live QQ account: file downloads, `@` segments, group roles and
 `get_group_member_list` were exercised with a fake OneBot client only.
 
-## 9. Out of scope for now
+## 9. Review
+
+My own pass and a fresh subagent's review of `21d2194..HEAD`. Fixed, each with a test that fails
+on the previous code:
+
+1. The auto-import listener downloaded inline. OneBot handles events one at a time, so a slow
+   download held up every later message for up to 30 s. It now stops the event and imports in a
+   task of its own (cancelled by `terminate()`), and refuses someone else's
+   `schedule<QQ>.ics` before downloading.
+2. `FREQ=SECONDLY` / `MINUTELY` rules (accepted by the original too) made one member's course
+   expand to millions of occurrences: 460 MB for a one-week ranking. Rules finer than daily are
+   refused on edit, import and backup restore; expansion stops at 1,000 occurrences per event
+   and window; `course_find` ranges are capped at 366 days.
+3. An unreadable RRULE in an imported file was stored as escaped text and later broke that
+   member's edits and every export. It is refused on import, and saving or exporting such stored
+   data now replies with an error or exports the stored calendar instead of failing.
+4. Range ends without a year picked their nearest year on their own (`9/1..1/15` in July came
+   out reversed). An end without a year now follows its start.
+5. Tools fell back to the only remembered `@` mention even when its name did not match, which
+   could edit the wrong member. Tools now need the name to match.
+6. A replied-to message fetched with `get_msg` was not checked to come from the same chat.
+7. English plural in the export fallback text.
+8. Single-member exports shared one file name per member across chats; they are stored under a
+   unique name now (the name the user sees is unchanged).
+
+Also fixed in my own pass: `/export_schedule ics` alone refused ordinary members, the avatar cache
+could raise when two renders evicted at once (also in the original), and a backup member that
+cannot be serialized fails the whole import.
+
+Kept on purpose: `course_edit` is `chat=True`. PLUGINS.en.md describes `chat=True` for read-only
+tools, but group chats run in chat mode, and without it group members could not edit their own
+timetable through the AI as they could in the original. The plugin checks the sender's rights
+itself, and the host's permission policy still decides by risk (`normal`).
+
+## 10. Out of scope for now
 
 The WebUI page, a configurable time zone, Feishu-specific file import, and migration of an AstrBot
 SQLite file (an exported `.zip` works instead).

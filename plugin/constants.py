@@ -24,6 +24,13 @@ MAX_DESCRIPTION_CHARS = 2000
 MAX_RRULE_CHARS = 500
 MAX_NAME_CHARS = 200
 
+# Recurrences: classes repeat daily at most, and one event never expands to
+# more than this many occurrences in one window (a FREQ=SECONDLY rule once took
+# 460 MB for a one-week ranking).
+ALLOWED_FREQUENCIES = frozenset({"DAILY", "WEEKLY", "MONTHLY", "YEARLY"})
+MAX_OCCURRENCES_PER_EVENT = 1000
+MAX_FIND_RANGE_DAYS = 366
+
 # Day-off and make-up-day markers.
 DAY_OVERRIDE_HOLIDAY = "holiday"
 DAY_OVERRIDE_SHIFT = "shift"

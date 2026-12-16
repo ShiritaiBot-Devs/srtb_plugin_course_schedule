@@ -424,7 +424,7 @@ class BackupArchiveTests(ArchiveTestCase):
             tampered = backup._zip_bytes(list(entries.items()), backup.datetime(2026, 9, 21, 12, 0, 0))
             summary = await self.service.import_archive(self.in_scope("group:2"), "b.zip", tampered)
             self.assertIn("已导入 1 位成员", summary)
-            self.assertIn("schedule200.json（不是有效的 iCalendar 文件。）", summary)
+            self.assertIn("schedule200.json（课程“高等数学”的重复规则（RRULE）无法识别，未保存。）", summary)
 
         self.run_async(scenario())
 

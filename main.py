@@ -11,6 +11,7 @@ text as they are; tool descriptions are for the model and stay in English.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import OrderedDict
 from typing import Any
@@ -54,8 +55,13 @@ class CourseSchedulePlugin(Plugin):
             settings=lambda: self.config or {},
         )
         self._mentions: OrderedDict[tuple[str, str], tuple[float, tuple[tuple[str, str], ...]]] = OrderedDict()
+        self._tasks: set[asyncio.Task] = set()
 
     async def terminate(self):
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await self.qq.close()
         self._mentions.clear()
         clear_avatar_memory()
@@ -107,6 +113,7 @@ class CourseSchedulePlugin(Plugin):
             is_group=bool(ctx.group),
             is_manager=manager,
             mentions=self._recent_mentions(scope, sender),
+            exact_mentions=True,
         )
 
     def _remember_mentions(self, event: MessageEvent) -> None:
@@ -159,9 +166,9 @@ class CourseSchedulePlugin(Plugin):
         else:
             fallback = self.t(
                 "export.savedFallback",
-                file=f"plugin_data/{self.name}/exports/{export.filename}",
-                members=export.member_count,
-                events=export.event_count,
+                file=f"plugin_data/{self.name}/exports/{export.path.name}",
+                members=self.t("export.memberCount", count=export.member_count),
+                events=self.t("export.eventCount", count=export.event_count),
             )
         return self._reply_media(event, "file", export, fallback)
 
@@ -230,8 +237,10 @@ class CourseSchedulePlugin(Plugin):
     async def _import_upload(self, event: MessageEvent, actor: Actor, upload: Upload) -> str:
         if upload.kind == "text":
             return await self.service.import_ics(actor, upload.text, upload.name)
-        if upload.kind == "zip" and not actor.is_manager:
-            return self.t("import.archiveNeedsManager")  # before downloading up to 16 MiB
+        # Refuse before downloading: a .zip can be 16 MiB, and a member's
+        # schedule<QQ>.ics for someone else would be refused anyway.
+        if denied := self.service.import_denied(actor, upload.name, archive=upload.kind == "zip"):
+            return denied
         try:
             data = await self.qq.download(event.adapter, event.group_id, upload.data, upload.max_bytes)
         except UserError as exc:
@@ -249,7 +258,11 @@ class CourseSchedulePlugin(Plugin):
         actor = self._actor(event)
         upload = find_upload(event.segments, command_tail(event.text))
         if upload is None and (message_id := reply_id(event.segments)):
-            upload = find_upload(await self.qq.message_segments(event.adapter, message_id))
+            upload = find_upload(
+                await self.qq.message_segments(
+                    event.adapter, message_id, group_id=event.group_id, user_id=str(event.sender_id)
+                )
+            )
         if upload is None:
             yield event.plain_result(self.t("import.nothing"))
             return
@@ -288,9 +301,21 @@ class CourseSchedulePlugin(Plugin):
         upload = find_upload(event.segments, event.text)
         if upload is None or upload.kind == "zip":
             return  # archives are a manager action: /import_schedule only
-        result = await self._import_upload(event, self._actor(event), upload)
-        await event.send(result)
         event.stop_event()
+        # The adapter handles one event at a time and listeners run inline, so a
+        # slow download here would hold up every later message: import in a
+        # task of our own instead (cancelled by terminate).
+        task = asyncio.create_task(self._auto_import(event, self._actor(event), upload))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _auto_import(self, event: MessageEvent, actor: Actor, upload: Upload) -> None:
+        try:
+            await event.send(await self._import_upload(event, actor, upload))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.logger.warning(self.t("log.autoImportFailed", error=type(exc).__name__))
 
     # AI tools -------------------------------------------------------------------
 

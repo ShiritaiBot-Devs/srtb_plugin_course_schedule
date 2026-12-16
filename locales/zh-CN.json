@@ -152,7 +152,9 @@
     "badTime": "无法解析 iCalendar 时间：{value}",
     "empty": "ICS 内容为空，未保存。",
     "tooLarge": "ICS 文件超过 {limit} MiB，未保存。",
-    "noEvents": "ICS 中没有 VEVENT，未保存。"
+    "noEvents": "ICS 中没有 VEVENT，未保存。",
+    "badRule": "课程“{course}”的重复规则（RRULE）无法识别，未保存。",
+    "ruleTooFrequent": "课程“{course}”按 {frequency} 重复，太密集了；只支持按天、周、月或年重复。"
   },
   "archive": {
     "tooManyEntries": "压缩包内文件过多（最多 {limit} 个）。",
@@ -192,9 +194,11 @@
     "allNeedsManager": "导出整个会话的课表需要管理员（群主、群管理员或机器人主人）。",
     "calendarName": "{name}的课表",
     "textFallback": "插件暂时还不能发送文件。下面是 {file} 的内容，可以另存为 .ics 文件：",
-    "savedFallback": "插件暂时还不能发送文件。导出已保存在服务器上：{file}（{members} 位成员，{events} 个事件，保留 1 小时）。",
+    "savedFallback": "插件暂时还不能发送文件。导出已保存在服务器上：{file}（{members}，{events}，保留 1 小时）。",
     "icsReadme": "本压缩包由 ShiritaiBot 课程表插件导出，每位成员一个 .ics 文件。\n\n- 文件名遵循 schedule<QQ号>.ics 约定：可以直接导入手机或电脑日历，也可以发到群里用 /导入课表 还原给对应成员。\n- 文件名里的 QQ 号决定导入对象，因此为其他成员导入需要管理员权限。\n- manifest.json 记录导出时间、来源会话和成员名单。\n- 休假/调休标记不在 .ics 里；需要完整还原请改用 /导出课表 all backup。\n",
-    "backupReadme": "本压缩包是 ShiritaiBot 课程表插件的原始数据备份，请不要手工修改。\n\n- members/schedule<QQ号>.json  每位成员的存储数据（字段原值 + 事件原文，因此 RDATE/EXDATE 等未建模属性也能还原）\n- day_overrides.json  休假/调休标记\n- manifest.json  导出时间、来源会话和成员名单\n\n管理员在会话里回复这个压缩包并发送 /导入课表 即可还原：备份里出现的成员会被覆盖为备份时的课程和休假/调休标记，备份里没有的标记会被清除；成员昵称保持不变。\n"
+    "backupReadme": "本压缩包是 ShiritaiBot 课程表插件的原始数据备份，请不要手工修改。\n\n- members/schedule<QQ号>.json  每位成员的存储数据（字段原值 + 事件原文，因此 RDATE/EXDATE 等未建模属性也能还原）\n- day_overrides.json  休假/调休标记\n- manifest.json  导出时间、来源会话和成员名单\n\n管理员在会话里回复这个压缩包并发送 /导入课表 即可还原：备份里出现的成员会被覆盖为备份时的课程和休假/调休标记，备份里没有的标记会被清除；成员昵称保持不变。\n",
+    "memberCount": "{count} 位成员",
+    "eventCount": "{count} 个事件"
   },
   "missing": {
     "groupOnly": "只能在群聊里使用。",
@@ -264,7 +268,8 @@
     "badWeekday": "weekday value 应为周一到周日，例如 周一、1 或 Monday。",
     "badDuration": "duration value 应为分钟数，例如 90。",
     "badRange": "无法解析 time_range，请使用 today、YYYY-MM-DD 或 YYYY-MM-DD..YYYY-MM-DD，也可以使用完整日期时间范围。",
-    "rangeReversed": "时间范围的结束时间必须晚于开始时间。"
+    "rangeReversed": "时间范围的结束时间必须晚于开始时间。",
+    "rangeTooLong": "time_range 最长 {limit} 天，请缩小范围。"
   },
   "edit": {
     "badAction": "action 只能是 create/add、update/edit 或 delete/remove（也可使用新增、修改、删除）。",
@@ -284,6 +289,7 @@
     "updated": "已更新 {who} 的课程 course_id={id}，当前共有 {count} 个课程事件。"
   },
   "log": {
-    "mediaFailed": "发送{kind}失败（{error}），已改为文字回复"
+    "mediaFailed": "发送{kind}失败（{error}），已改为文字回复",
+    "autoImportFailed": "自动导入失败（{error}）"
   }
 }

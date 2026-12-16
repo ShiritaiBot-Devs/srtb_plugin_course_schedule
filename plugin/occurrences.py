@@ -7,7 +7,7 @@ from typing import Any
 from dateutil.rrule import rrulestr
 from icalendar import Event
 
-from .constants import DAY_OVERRIDE_HOLIDAY, DAY_OVERRIDE_SHIFT, LOCAL_TZ
+from .constants import DAY_OVERRIDE_HOLIDAY, DAY_OVERRIDE_SHIFT, LOCAL_TZ, MAX_OCCURRENCES_PER_EVENT
 from .ics import _parse_ics_datetime_obj
 
 
@@ -80,11 +80,16 @@ def _expand_event_occurrences(
     duration = end - start
     rrule = event.get("RRULE", "")
     if rrule:
+        occurrence_starts = []
         try:
             rule = rrulestr(rrule, dtstart=start)
-            occurrence_starts = list(
-                rule.between(start_bound - duration, end_bound, inc=True)
-            )
+            # Iterate instead of rule.between(): a rule that is far too frequent
+            # (stored before validation, or from a backup) stops at the cap
+            # instead of building millions of datetimes.
+            for candidate in rule.xafter(start_bound - duration, inc=True):
+                if candidate > end_bound or len(occurrence_starts) >= MAX_OCCURRENCES_PER_EVENT:
+                    break
+                occurrence_starts.append(candidate)
         except (TypeError, ValueError, OverflowError):
             occurrence_starts = []
     else:

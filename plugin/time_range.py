@@ -58,6 +58,16 @@ def _month_bounds(day: date, offset: int = 0) -> tuple[date, date]:
     return start, end
 
 
+_HAS_YEAR = re.compile(r"\d{4}")
+
+
+def _with_year(day: date, year: int) -> date:
+    try:
+        return day.replace(year=year)
+    except ValueError:  # February 29
+        return day.replace(year=year, day=28)
+
+
 def _parse_date_token(token: str, today: date, original: str) -> date:
     normalized = str(token or "").strip().lower()
     if normalized in _SINGLE_DAY_TOKENS:
@@ -109,6 +119,13 @@ def _parse_time_range(
         if len(parts) == 2:
             start_date = _parse_date_token(parts[0], today, original)
             end_date = _parse_date_token(parts[1], today, original)
+            # Each end picks its own nearest year, so "9/1..1/15" in July or
+            # "3/1..6/30" in December came out reversed.  An end without a year
+            # is the first such day on or after the start.
+            years = 0
+            while end_date < start_date and not _HAS_YEAR.search(parts[1]) and years < 4:
+                years += 1
+                end_date = _with_year(end_date, end_date.year + 1)
         else:
             start_date = end_date = _parse_date_token(normalized, today, original)
 

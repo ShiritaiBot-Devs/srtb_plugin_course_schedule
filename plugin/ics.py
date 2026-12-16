@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from icalendar import Calendar, Event, vRecur
 
-from .constants import LOCAL_TZ, MAX_EVENTS_PER_FILE
+from .constants import ALLOWED_FREQUENCIES, LOCAL_TZ, MAX_EVENTS_PER_FILE
 from .errors import UserError
 
 
@@ -53,6 +53,26 @@ def _component_to_event(component: Event) -> dict[str, str]:
     return event
 
 
+def check_rrule(rule_text: str, course: str = "") -> None:
+    """Raise ``UserError`` for a rule icalendar cannot read or one finer than daily.
+
+    An unreadable rule used to be stored as escaped text and broke every later
+    save and export of that member; a SECONDLY rule could exhaust memory.
+    """
+    if not rule_text:
+        return
+    course = str(course or "").strip() or "—"
+    try:
+        parsed = vRecur.from_ical(rule_text)
+        frequency = str((parsed.get("FREQ") or [""])[0]).upper()
+    except Exception as exc:
+        raise UserError("ics.badRule", course=course) from exc
+    if not frequency:
+        raise UserError("ics.badRule", course=course)
+    if frequency not in ALLOWED_FREQUENCIES:
+        raise UserError("ics.ruleTooFrequent", course=course, frequency=frequency)
+
+
 def _parse_ics_events(content: str) -> list[dict[str, str]]:
     try:
         calendar = Calendar.from_ical(content)
@@ -63,6 +83,8 @@ def _parse_ics_events(content: str) -> list[dict[str, str]]:
     if len(components) > MAX_EVENTS_PER_FILE:
         raise UserError("ics.tooManyEvents", limit=MAX_EVENTS_PER_FILE)
     events = [_component_to_event(component) for component in components]
+    for event in events:
+        check_rrule(event.get("RRULE", ""), event.get("SUMMARY", ""))
     # End time breaks ties so two classes starting together keep a fixed order;
     # every other write path sorts the same way, and course_id is a position.
     events.sort(key=lambda event: (event.get("DTSTART", ""), event.get("DTEND", "")))
