@@ -87,10 +87,10 @@ act on yourself.
 
 ## Pictures
 
-The plugin draws the day view and the ranking with Pillow. ShiritaiBot plugins can only reply with
-text for now; until the framework adds image and file replies, the same content is sent as text,
-and `/export_schedule` replies with the `.ics` text (or, for a `.zip`, where it was saved on the
-server). Nothing in the plugin needs to change when image replies arrive.
+The plugin draws the day view and the ranking with Pillow, and sends exports as files, on
+ShiritaiBot versions with picture and file replies for plugins. On older versions the same content
+is sent as text, and `/export_schedule` replies with the `.ics` text (or, for a `.zip`, where it was
+saved on the server).
 
 ## The AI tools
 

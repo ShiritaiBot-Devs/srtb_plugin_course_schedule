@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 import httpx
-from _plugin_loader import Context, MessageEvent, PluginSettings, ToolContext, load_plugin_module
+from _plugin_loader import Context, MessageEvent, PluginSettings, PublicError, ToolContext, load_plugin_module
 
 PACKAGE = "course_schedule_main_test_plugin"
 main = load_plugin_module(PACKAGE, "main")
@@ -233,6 +233,47 @@ class MediaTests(PluginCase):
         replies = self.reply("export_schedule", self.event("/export_schedule"))
         self.assertTrue(replies[0].startswith("The plugin can't send files yet. Here is schedule100.ics"))
         self.assertIn("BEGIN:VCALENDAR", replies[0])
+
+
+class RichHostTests(PluginCase):
+    """A host with context.download and context.replied_segments (the rich-reply API)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.downloads: list[tuple] = []
+        self.replied: list = []
+
+        async def download(event, segment, max_bytes=16 * 1024 * 1024):
+            self.downloads.append((event.sender_id, segment, max_bytes))
+            if segment["data"].get("name") == "broken.ics":
+                raise PublicError("The file has expired.")
+            return ICS.encode()
+
+        async def replied_segments(event):
+            return self.replied
+
+        self.plugin.context.download = download
+        self.plugin.context.replied_segments = replied_segments
+
+    def test_the_host_downloads_instead_of_the_plugin(self) -> None:
+        segment = {"type": "file", "data": {"name": "a.ics", "file_id": "f1"}}
+        event = self.event(segments=[segment])
+        self.listen(event)
+        self.assertEqual(event.sent, ["Saved the schedule of user100 (100): 1 event."])
+        self.assertEqual(self.downloads, [("100", segment, 2 * 1024 * 1024)])
+        self.assertEqual((self.fetched, self.bot.calls), ([], []))
+
+    def test_host_errors_reach_the_user(self) -> None:
+        event = self.event(segments=[{"type": "file", "data": {"name": "broken.ics"}}])
+        self.listen(event)
+        self.assertEqual(event.sent, ["Import failed: The file has expired."])
+
+    def test_replied_files_come_from_the_host(self) -> None:
+        self.replied = [{"type": "file", "data": {"name": "all.zip", "file_id": "z"}}]
+        replies = self.reply("import_schedule", self.event("/import_schedule", segments=[{"type": "reply", "data": {"id": "9"}}]))
+        # A member's .zip is refused before anything is downloaded.
+        self.assertEqual(replies, ["Importing a .zip needs a manager (group owner, group admin or the bot owner)."])
+        self.assertEqual((self.downloads, self.bot.calls), ([], []))
 
 
 class RegistrationTests(unittest.TestCase):

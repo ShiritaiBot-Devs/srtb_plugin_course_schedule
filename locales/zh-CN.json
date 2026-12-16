@@ -188,7 +188,8 @@
       "missing": "{file}（文件缺失）",
       "badJson": "{file}（不是有效的 JSON）",
       "badRecord": "{file}（不是有效的成员记录）"
-    }
+    },
+    "hostError": "{reason}"
   },
   "export": {
     "allNeedsManager": "导出整个会话的课表需要管理员（群主、群管理员或机器人主人）。",

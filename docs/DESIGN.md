@@ -113,6 +113,17 @@ data folder and, for one member, the `.ics` text when it is short).
 Rendering is built anyway: Pillow, run in `asyncio.to_thread`, all drawn text passed in already
 translated, so the renderer has no i18n of its own.
 
+**Update (2026-12-17):** the framework's rich-reply API is on ShiritaiBot's `FallaxAura&Claude`
+branch (`82ecea0`), not yet in a release: `event.image_result(path, caption)`,
+`event.file_result(path, name, caption)`, `context.download(event, segment, max_bytes)` and
+`context.replied_segments(event)`, plus catalog keys as command docstrings and tool descriptions.
+The plugin uses the first four when the host has them and keeps its own paths otherwise (text
+replies, its OneBot download and `get_msg` code). Tested on that branch: the day view and the
+ranking go out as JPEG pictures, exports as `text/calendar` and `application/zip` files, in QQ
+dispatch and in WebUI chat, in both languages. When a release ships the API, the plugin will
+require it (`shiritaibot_version`), drop the fallbacks, and turn the bilingual docstrings into
+catalog keys.
+
 ## 5. Implementation notes
 
 ### 5.1 Blocking work

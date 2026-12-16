@@ -17,6 +17,7 @@ class Upload:
     name: str
     data: dict = field(default_factory=dict)  # the OneBot file segment's data
     text: str = ""
+    segment: dict = field(default_factory=dict)  # the whole segment, for context.download
 
     @property
     def max_bytes(self) -> int:
@@ -52,7 +53,7 @@ def find_upload(segments: Any, text: str = "") -> Upload | None:
         name = str(data.get("name") or data.get("file") or "")
         kind = file_kind(name)
         if kind:
-            return Upload(kind, PurePosixPath(name.replace("\\", "/")).name, dict(data))
+            return Upload(kind, PurePosixPath(name.replace("\\", "/")).name, dict(data), segment=dict(segment))
     pasted = decode_ics(text or "")
     if pasted:
         return Upload("text", "schedule.ics", text=pasted)

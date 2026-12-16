@@ -196,7 +196,8 @@
       "missing": "{file} (missing)",
       "badJson": "{file} (not valid JSON)",
       "badRecord": "{file} (not a member record)"
-    }
+    },
+    "hostError": "{reason}"
   },
   "export": {
     "allNeedsManager": "Exporting the whole chat needs a manager (group owner, group admin or the bot owner).",

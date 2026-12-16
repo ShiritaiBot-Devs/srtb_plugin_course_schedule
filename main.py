@@ -22,6 +22,7 @@ from shiritaibot.api import (
     MessageType,
     Plugin,
     PluginSettings,
+    PublicError,
     ToolContext,
     hook,
 )
@@ -134,6 +135,39 @@ class CourseSchedulePlugin(Plugin):
             return ()
         return entry[1]
 
+    # Host features newer than ShiritaiBot 0.7.1 ---------------------------------
+    # Picture and file replies, downloads and replied-to messages arrive with the
+    # rich-reply API; until a release requires it, older hosts use the fallbacks.
+
+    def _host(self, name: str) -> Any:
+        method = getattr(self.context, name, None)
+        return method if callable(method) else None
+
+    async def _download(self, event: MessageEvent, upload: Upload) -> bytes:
+        download = self._host("download")
+        if download is None:
+            return await self.qq.download(event.adapter, event.group_id, upload.data, upload.max_bytes)
+        try:
+            return await download(event, upload.segment, upload.max_bytes)
+        except PublicError as exc:
+            raise UserError("import.hostError", reason=str(exc)) from exc
+        except (OSError, ValueError, TimeoutError) as exc:
+            raise UserError("import.downloadFailed") from exc
+
+    async def _replied_segments(self, event: MessageEvent) -> list[dict]:
+        replied = self._host("replied_segments")
+        if replied is not None:
+            try:
+                return list(await replied(event))
+            except PublicError:
+                return []
+        message_id = reply_id(event.segments)
+        if not message_id:
+            return []
+        return await self.qq.message_segments(
+            event.adapter, message_id, group_id=event.group_id, user_id=str(event.sender_id)
+        )
+
     # Sending pictures and files ---------------------------------------------
 
     @staticmethod
@@ -242,7 +276,7 @@ class CourseSchedulePlugin(Plugin):
         if denied := self.service.import_denied(actor, upload.name, archive=upload.kind == "zip"):
             return denied
         try:
-            data = await self.qq.download(event.adapter, event.group_id, upload.data, upload.max_bytes)
+            data = await self._download(event, upload)
         except UserError as exc:
             return self.t("import.failed", reason=exc.render(self.t))
         if upload.kind == "zip":
@@ -257,12 +291,8 @@ class CourseSchedulePlugin(Plugin):
         """导入 .ics/.zip 课表（附件、回复文件或粘贴） · Import a .ics or .zip (attached, replied to, or pasted)"""
         actor = self._actor(event)
         upload = find_upload(event.segments, command_tail(event.text))
-        if upload is None and (message_id := reply_id(event.segments)):
-            upload = find_upload(
-                await self.qq.message_segments(
-                    event.adapter, message_id, group_id=event.group_id, user_id=str(event.sender_id)
-                )
-            )
+        if upload is None and reply_id(event.segments):
+            upload = find_upload(await self._replied_segments(event))
         if upload is None:
             yield event.plain_result(self.t("import.nothing"))
             return

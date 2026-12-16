@@ -131,6 +131,10 @@ class ToolContext:
         return self.channel_ref or self.session
 
 
+class PublicError(Exception):
+    """An error whose message is meant for the user (already translated)."""
+
+
 class PluginSettings(dict):
     async def save_config(self) -> None:
         pass
@@ -217,7 +221,7 @@ def install_api_stub() -> types.ModuleType:
         return sys.modules["shiritaibot.api"]
     root = types.ModuleType("shiritaibot")
     api = types.ModuleType("shiritaibot.api")
-    for value in (MessageEvent, MessageResult, ToolContext, PluginSettings, Context, Plugin, MessageType):
+    for value in (MessageEvent, MessageResult, ToolContext, PluginSettings, Context, Plugin, MessageType, PublicError):
         setattr(api, value.__name__, value)
     api.hook = _Hook()
     root.api = api
