@@ -3,7 +3,9 @@ from __future__ import annotations
 import unittest
 from datetime import date, datetime
 
-from _plugin_loader import load_plugin_module
+from _plugin_loader import load_plugin_module, make_t
+
+T = make_t("zh-CN")
 
 PACKAGE = "course_schedule_daily_test_plugin"
 domain = load_plugin_module(PACKAGE, "domain")
@@ -28,7 +30,7 @@ class DailyScheduleTests(unittest.TestCase):
         }
         rows = domain.daily_member_rows(
             members,
-            date(2026, 8, 31),
+            date(2026, 8, 31), T,
             now=datetime(2026, 8, 31, 9, 30, tzinfo=LOCAL_TZ),
         )
 
@@ -47,7 +49,7 @@ class DailyScheduleTests(unittest.TestCase):
         members = {"1": {"name": "小明", "events": []}}
         rows = domain.daily_member_rows(
             members,
-            date(2026, 8, 30),
+            date(2026, 8, 30), T,
             now=datetime(2026, 8, 31, 9, 30, tzinfo=LOCAL_TZ),
         )
         self.assertEqual(rows[0]["status"], "当天无课")
@@ -67,7 +69,7 @@ class DailyScheduleTests(unittest.TestCase):
         }
         rows = domain.daily_member_rows(
             members,
-            date(2026, 8, 31),
+            date(2026, 8, 31), T,
             now=datetime(2026, 8, 31, 7, 30, tzinfo=LOCAL_TZ),
         )
         self.assertEqual(rows[0]["status_key"], "upcoming")

@@ -7,26 +7,41 @@ from pathlib import Path
 from typing import Any
 
 from .constants import DAY_OVERRIDE_ALL
-from .files import _plugin_data_dir
 
 
 SCHEMA_VERSION = 2
 
 
 class ScheduleWriteConflict(RuntimeError):
-    pass
+    """A revision check failed; ``kind`` is ``"created"`` or ``"updated"``.
+
+    The service turns it into a translated reply, so the exception carries no
+    user-facing text of its own.
+    """
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 class SQLiteScheduleStore:
-    """Transactional SQLite persistence for course schedules."""
+    """Transactional SQLite persistence for course schedules.
 
-    def __init__(
-        self,
-        db_path: Path | None = None,
-    ) -> None:
+    sqlite3 is a blocking driver, so every public coroutine runs its ``_sync``
+    body in a worker thread.  One ``asyncio.Lock`` still serializes them, which
+    keeps the read-modify-write sequences of a single process in order; SQLite's
+    own locking and the revision checks cover everything else.
+    """
+
+    def __init__(self, db_path: Path) -> None:
         self._lock = asyncio.Lock()
         self._initialized = False
-        self.path = db_path or (_plugin_data_dir() / "course_schedule.sqlite3")
+        self.path = Path(db_path)
+
+    async def _run(self, function, *args):
+        await self.ensure_initialized()
+        async with self._lock:
+            return await asyncio.to_thread(function, *args)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=30)
@@ -174,7 +189,7 @@ class SQLiteScheduleStore:
         async with self._lock:
             if self._initialized:
                 return
-            self._initialize_sync()
+            await asyncio.to_thread(self._initialize_sync)
             self._initialized = True
 
     def _get_scope_members_sync(self, scope_id: str) -> dict[str, Any]:
@@ -215,9 +230,7 @@ class SQLiteScheduleStore:
         return members
 
     async def get_scope_members(self, scope_id: str) -> dict[str, Any]:
-        await self.ensure_initialized()
-        async with self._lock:
-            return self._get_scope_members_sync(scope_id)
+        return await self._run(self._get_scope_members_sync, scope_id)
 
     def _list_scope_summaries_sync(self) -> list[dict[str, Any]]:
         summaries: dict[str, dict[str, Any]] = {}
@@ -262,9 +275,7 @@ class SQLiteScheduleStore:
         return list(summaries.values())
 
     async def list_scope_summaries(self) -> list[dict[str, Any]]:
-        await self.ensure_initialized()
-        async with self._lock:
-            return self._list_scope_summaries_sync()
+        return await self._run(self._list_scope_summaries_sync)
 
     @staticmethod
     def _merge_day_overrides(
@@ -331,9 +342,7 @@ class SQLiteScheduleStore:
         ]
 
     async def list_day_overrides(self, scope_id: str) -> list[dict[str, str]]:
-        await self.ensure_initialized()
-        async with self._lock:
-            return self._list_day_overrides_sync(scope_id)
+        return await self._run(self._list_day_overrides_sync, scope_id)
 
     def _set_day_override_sync(
         self,
@@ -371,11 +380,7 @@ class SQLiteScheduleStore:
         created_by: str = "",
         created_at: str = "",
     ) -> None:
-        await self.ensure_initialized()
-        async with self._lock:
-            self._set_day_override_sync(
-                scope_id, user_id, day, kind, source_day, created_by, created_at
-            )
+        await self._run(self._set_day_override_sync, scope_id, user_id, day, kind, source_day, created_by, created_at)
 
     def _delete_day_override_sync(self, scope_id: str, user_id: str, day: str) -> bool:
         with self._connect() as conn:
@@ -392,9 +397,7 @@ class SQLiteScheduleStore:
     async def delete_day_override(
         self, scope_id: str, user_id: str, day: str
     ) -> bool:
-        await self.ensure_initialized()
-        async with self._lock:
-            return self._delete_day_override_sync(scope_id, user_id, day)
+        return await self._run(self._delete_day_override_sync, scope_id, user_id, day)
 
     def _replace_day_overrides_sync(
         self,
@@ -464,9 +467,7 @@ class SQLiteScheduleStore:
         user_ids: set[str],
         rows: list[dict[str, Any]],
     ) -> int:
-        await self.ensure_initialized()
-        async with self._lock:
-            return self._replace_day_overrides_sync(scope_id, user_ids, rows)
+        return await self._run(self._replace_day_overrides_sync, scope_id, user_ids, rows)
 
     def _get_member_sync(self, scope_id: str, user_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -500,9 +501,7 @@ class SQLiteScheduleStore:
         )
 
     async def get_member(self, scope_id: str, user_id: str) -> dict[str, Any] | None:
-        await self.ensure_initialized()
-        async with self._lock:
-            return self._get_member_sync(scope_id, user_id)
+        return await self._run(self._get_member_sync, scope_id, user_id)
 
     def _put_member_sync(
         self,
@@ -540,9 +539,7 @@ class SQLiteScheduleStore:
                     )
                 except sqlite3.IntegrityError as exc:
                     conn.rollback()
-                    raise ScheduleWriteConflict(
-                        "课程表已被其他请求创建，请重新操作。"
-                    ) from exc
+                    raise ScheduleWriteConflict("created") from exc
             else:
                 cursor = conn.execute(
                     """
@@ -554,7 +551,7 @@ class SQLiteScheduleStore:
                 )
                 if cursor.rowcount != 1:
                     conn.rollback()
-                    raise ScheduleWriteConflict("课程表已被其他请求更新，请重新操作。")
+                    raise ScheduleWriteConflict("updated")
             self._replace_events(conn, scope_id, user_id, events)
             conn.commit()
 
@@ -565,6 +562,4 @@ class SQLiteScheduleStore:
         info: dict[str, Any],
         expected_revision: int | None = None,
     ) -> None:
-        await self.ensure_initialized()
-        async with self._lock:
-            self._put_member_sync(scope_id, user_id, info, expected_revision)
+        await self._run(self._put_member_sync, scope_id, user_id, info, expected_revision)

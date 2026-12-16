@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import time
 import unittest
-from datetime import date
 from pathlib import Path
 
-from _plugin_loader import load_plugin_module
+from _plugin_loader import draw_rows, load_plugin_module, render_context
 
 PACKAGE = "course_schedule_render_test_plugin"
 render = load_plugin_module(PACKAGE, "render")
+CTX = render_context(render)
 
 
 def _row(index: int, name: str = "", status_key: str = "active") -> dict[str, object]:
@@ -53,8 +53,7 @@ class RenderCardTests(unittest.TestCase):
         render._AVATAR_MEMORY_CACHE.clear()
 
     def test_renders_one_card_per_member(self) -> None:
-        path = render._draw_rows_image(
-            "课程表 · 2026-09-19 周六", _rows(6), "render_test.png", footer="实时状态"
+        path = draw_rows(render, "课程表 · 2026-09-19 周六", _rows(6), "render_test.png", footer="实时状态"
         )
         saved = Path(path)
         self.assertTrue(saved.is_file())
@@ -69,8 +68,7 @@ class RenderCardTests(unittest.TestCase):
             self.assertGreater(image.height, 500)
 
     def test_empty_member_list_still_renders_a_placeholder(self) -> None:
-        path = render._draw_rows_image(
-            "课程表 · 2026-09-19 周六", [], "render_empty.png", footer="实时状态"
+        path = draw_rows(render, "课程表 · 2026-09-19 周六", [], "render_empty.png", footer="实时状态"
         )
         self.assertTrue(Path(path).is_file())
 
@@ -98,9 +96,9 @@ class RenderCardTests(unittest.TestCase):
         ~65 ms.  The bound is deliberately loose so a slower CI machine or a
         cold font cache does not fail the suite.
         """
-        render._draw_rows_image("课程表", _rows(20), "render_speed.png", footer="实时状态")
+        draw_rows(render, "课程表", _rows(20), "render_speed.png", footer="实时状态")
         started = time.perf_counter()
-        render._draw_rows_image("课程表", _rows(20), "render_speed.png", footer="实时状态")
+        draw_rows(render, "课程表", _rows(20), "render_speed.png", footer="实时状态")
         elapsed = time.perf_counter() - started
         self.assertLess(elapsed, 1.0, f"20-member card took {elapsed * 1000:.0f} ms")
 
@@ -122,8 +120,8 @@ class AvatarCacheTests(unittest.TestCase):
             calls.append(user_id)
 
         render._download_avatar = counting_download
-        first = render._fetch_avatar("10001", render.AVATAR_SIZE)
-        second = render._fetch_avatar("10001", render.AVATAR_SIZE)
+        first = render._fetch_avatar("10001", render.AVATAR_SIZE, CTX)
+        second = render._fetch_avatar("10001", render.AVATAR_SIZE, CTX)
         self.assertEqual(calls, ["10001"])
         self.assertIs(first, second)
 
@@ -132,20 +130,20 @@ class AvatarCacheTests(unittest.TestCase):
         calls: list[str] = []
         render._download_avatar = lambda user_id, size: (calls.append(user_id), None)[1]
 
-        render._fetch_avatar("10002", render.AVATAR_SIZE)
-        render._fetch_avatar("10002", render.AVATAR_SIZE)
+        render._fetch_avatar("10002", render.AVATAR_SIZE, CTX)
+        render._fetch_avatar("10002", render.AVATAR_SIZE, CTX)
         self.assertEqual(calls, ["10002"])
 
         # Once the short failure TTL has passed the avatar is retried.
         key = ("10002", render.AVATAR_SIZE)
         expiry, avatar = render._AVATAR_MEMORY_CACHE[key]
         render._AVATAR_MEMORY_CACHE[key] = (expiry - render.AVATAR_FAILURE_TTL_SECONDS - 1, avatar)
-        render._fetch_avatar("10002", render.AVATAR_SIZE)
+        render._fetch_avatar("10002", render.AVATAR_SIZE, CTX)
         self.assertEqual(calls, ["10002", "10002"])
 
     def test_disk_cache_expires_with_the_ttl(self) -> None:
         avatar = render._fallback_avatar("10003", render.AVATAR_SIZE)
-        path = render._avatar_cache_path("10003", render.AVATAR_SIZE)
+        path = render._avatar_cache_path(CTX.avatars_dir, "10003", render.AVATAR_SIZE)
         render._write_avatar_cache(path, avatar)
         self.assertIsNotNone(render._read_avatar_cache(path))
 
@@ -159,7 +157,7 @@ class AvatarCacheTests(unittest.TestCase):
     def test_memory_cache_is_bounded(self) -> None:
         render._download_avatar = lambda user_id, size: None
         for index in range(render._AVATAR_MEMORY_CACHE_MAX + 10):
-            render._fetch_avatar(str(20000 + index), render.AVATAR_SIZE)
+            render._fetch_avatar(str(20000 + index), render.AVATAR_SIZE, CTX)
         self.assertLessEqual(
             len(render._AVATAR_MEMORY_CACHE), render._AVATAR_MEMORY_CACHE_MAX
         )
@@ -186,16 +184,48 @@ class AvatarCacheTests(unittest.TestCase):
             self.assertFalse(orphan.exists())
 
 
-class FooterTests(unittest.TestCase):
-    def test_footer_names_the_day_being_shown(self) -> None:
-        today = date(2026, 9, 19)
-        self.assertEqual(render.schedule_footer(today, today), render.FOOTER_LIVE)
-        self.assertEqual(
-            render.schedule_footer(date(2026, 9, 18), today), render.FOOTER_ARCHIVE
+class AvatarPolicyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._real_download = render._download_avatar
+        render._AVATAR_MEMORY_CACHE.clear()
+
+    def tearDown(self) -> None:
+        render._download_avatar = self._real_download
+        render._AVATAR_MEMORY_CACHE.clear()
+
+    def test_nothing_is_fetched_when_avatars_are_off_or_the_id_is_not_a_qq_number(self) -> None:
+        calls: list[str] = []
+        render._download_avatar = lambda user_id, size: calls.append(user_id)
+        off = render_context(render, fetch_avatars=False)
+        render._fetch_avatar("123456", render.AVATAR_SIZE, off)
+        render._prefetch_avatars(["123456", "234567"], render.AVATAR_SIZE, off)
+        for not_qq in ("owner", "100", "ou_abc123", "../../etc"):
+            render._fetch_avatar(not_qq, render.AVATAR_SIZE, CTX)
+        self.assertEqual(calls, [])
+        render._fetch_avatar("123456", render.AVATAR_SIZE, CTX)
+        self.assertEqual(calls, ["123456"])
+
+
+class FontFallbackTests(unittest.TestCase):
+    def test_bundled_subset_fonts_are_the_primary_fonts(self) -> None:
+        for bold in (False, True):
+            font = render._load_font(20, bold=bold)
+            self.assertTrue(str(font.path).endswith("-subset.otf"), font.path)
+
+    def test_catalog_text_is_covered_by_the_bundled_subset(self) -> None:
+        """Every character the plugin itself draws must be in the subset."""
+        import json
+
+        root = Path(__file__).resolve().parents[1]
+        text = "".join(
+            json.dumps(json.loads((root / "locales" / f"{name}.json").read_text(encoding="utf-8")), ensure_ascii=False)
+            for name in ("zh-CN", "en")
         )
-        self.assertEqual(
-            render.schedule_footer(date(2026, 9, 20), today), render.FOOTER_PLANNED
-        )
+        for bold in (False, True):
+            font = render._load_font(20, bold=bold)
+            cmap = render._font_codepoints(str(font.path), 0)
+            missing = sorted({char for char in text if char.isprintable() and not char.isspace() and ord(char) not in cmap})
+            self.assertEqual(missing, [], f"bold={bold}")
 
 
 if __name__ == "__main__":

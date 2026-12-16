@@ -2,10 +2,11 @@
 
 ``_parse_time_range`` understands the whole range vocabulary the chat commands
 advertise: relative days, weeks and months, a single day, and
-``YYYY-MM-DD..YYYY-MM-DD`` (also spelled with 至/到/~/— or extra spaces around
-the separator).  ``find``'s ``time_range`` argument and the 上课时长榜 window
-both go through it, so the two features can never disagree about what 本周
-means.
+``YYYY-MM-DD..YYYY-MM-DD`` (also spelled with 至/到/~/—/to/through or extra
+spaces around the separator).  Single days accept everything the day parser
+does (``9.17``, ``Sep 17``, ``next monday``).  ``course_find``'s ``time_range``
+argument and the rank board window both go through it, so the two features can
+never disagree about what "this week" means.
 """
 
 from __future__ import annotations
@@ -14,8 +15,13 @@ import re
 from datetime import date, datetime, time, timedelta
 
 from .constants import LOCAL_TZ
+from .day_off import normalize_date_phrases, parse_day_token
+from .errors import UserError
 
-_RANGE_SPLIT_RE = re.compile(r"\s*(?:\.\.|~|至|到|—|-{2,}|\bto\b)\s*", re.IGNORECASE)
+_RANGE_SPLIT_RE = re.compile(
+    r"\s*(?:\.\.|~|～|至|到|—|-{2,}|\bto\b|\bthrough\b|\bthru\b|\buntil\b)\s*|\s+[-–]\s+",
+    re.IGNORECASE,
+)
 
 _SINGLE_DAY_TOKENS = {
     "": 0,
@@ -30,17 +36,13 @@ _SINGLE_DAY_TOKENS = {
     "昨日": -1,
 }
 
+# Input words in both languages (data, not interface text).
 _THIS_WEEK = {"thisweek", "currentweek", "week", "本周", "这周", "这一周"}
 _NEXT_WEEK = {"nextweek", "下周", "下一周"}
-_LAST_WEEK = {"lastweek", "prevweek", "上周", "上一周"}
+_LAST_WEEK = {"lastweek", "prevweek", "previousweek", "上周", "上一周"}
 _THIS_MONTH = {"thismonth", "currentmonth", "month", "本月", "这个月"}
 _NEXT_MONTH = {"nextmonth", "下月", "下个月"}
-_LAST_MONTH = {"lastmonth", "prevmonth", "上月", "上个月"}
-
-_RANGE_HINT = (
-    "无法识别时间范围“{value}”，请使用 今日、本周、上周、本月、上月、下月，"
-    "或 2026-09-01..2026-09-30 这样的日期范围。"
-)
+_LAST_MONTH = {"lastmonth", "prevmonth", "previousmonth", "上月", "上个月"}
 
 
 def _month_bounds(day: date, offset: int = 0) -> tuple[date, date]:
@@ -56,14 +58,18 @@ def _month_bounds(day: date, offset: int = 0) -> tuple[date, date]:
     return start, end
 
 
-def _parse_date_token(token: str, today: date) -> date:
+def _parse_date_token(token: str, today: date, original: str) -> date:
     normalized = str(token or "").strip().lower()
     if normalized in _SINGLE_DAY_TOKENS:
         return today + timedelta(days=_SINGLE_DAY_TOKENS[normalized])
     try:
         return date.fromisoformat(normalized)
-    except ValueError as exc:
-        raise ValueError(_RANGE_HINT.format(value=token)) from exc
+    except ValueError:
+        pass
+    parsed = parse_day_token(normalized, today, roll="nearest")
+    if parsed is None:
+        raise UserError("range.invalid", value=original)
+    return parsed
 
 
 def _week_bounds(today: date, offset_weeks: int) -> tuple[date, date]:
@@ -77,10 +83,11 @@ def _parse_time_range(
     """Return ``(start_bound, end_bound, label)`` for a range expression.
 
     ``end_bound`` is exclusive and always the midnight after the last day, so a
-    single day covers exactly 00:00-24:00 local time.
+    single day covers exactly 00:00-24:00 local time.  Raises ``UserError``.
     """
     today = today or datetime.now(LOCAL_TZ).date()
-    normalized = str(value or "today").strip().lower()
+    original = str(value or "today").strip()
+    normalized = normalize_date_phrases(original).strip().lower()
     compact = re.sub(r"\s+", "", normalized)
 
     if compact in _SINGLE_DAY_TOKENS:
@@ -100,13 +107,13 @@ def _parse_time_range(
     else:
         parts = [part for part in _RANGE_SPLIT_RE.split(normalized, maxsplit=1) if part]
         if len(parts) == 2:
-            start_date = _parse_date_token(parts[0], today)
-            end_date = _parse_date_token(parts[1], today)
+            start_date = _parse_date_token(parts[0], today, original)
+            end_date = _parse_date_token(parts[1], today, original)
         else:
-            start_date = end_date = _parse_date_token(normalized, today)
+            start_date = end_date = _parse_date_token(normalized, today, original)
 
     if end_date < start_date:
-        raise ValueError("时间范围的结束日期不能早于开始日期。")
+        raise UserError("range.reversed")
 
     start_bound = datetime.combine(start_date, time.min, tzinfo=LOCAL_TZ)
     end_bound = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=LOCAL_TZ)

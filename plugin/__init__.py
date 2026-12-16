@@ -1,3 +1,1 @@
-from .course_schedule import CourseScheduleBase
-
-__all__ = ["CourseScheduleBase"]
+"""The course schedule plugin's modules; ``main.py`` is the ShiritaiBot entry point."""

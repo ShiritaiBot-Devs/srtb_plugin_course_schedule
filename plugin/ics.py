@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from icalendar import Calendar, Event, vRecur
 
 from .constants import LOCAL_TZ, MAX_EVENTS_PER_FILE
+from .errors import UserError
 
 
 def _property_text(component: Event, name: str) -> str:
@@ -56,11 +57,11 @@ def _parse_ics_events(content: str) -> list[dict[str, str]]:
     try:
         calendar = Calendar.from_ical(content)
     except Exception as exc:
-        raise ValueError(f"不是有效的 iCalendar：{exc}") from exc
+        raise UserError("ics.invalid") from exc
 
     components = list(calendar.walk("VEVENT"))
     if len(components) > MAX_EVENTS_PER_FILE:
-        raise ValueError(f"VEVENT 数量超过上限 {MAX_EVENTS_PER_FILE}")
+        raise UserError("ics.tooManyEvents", limit=MAX_EVENTS_PER_FILE)
     events = [_component_to_event(component) for component in components]
     # End time breaks ties so two classes starting together keep a fixed order;
     # every other write path sorts the same way, and course_id is a position.
@@ -92,56 +93,9 @@ def _parse_ics_datetime_obj(value: str, tzid: str | None = None) -> datetime | N
     return parsed.astimezone(LOCAL_TZ)
 
 
-def _format_datetime(value: str, tzid: str = "") -> str:
-    parsed = _parse_ics_datetime_obj(value, tzid)
-    return parsed.strftime("%Y-%m-%d %H:%M") if parsed else str(value or "")
-
-
-def _format_rrule(value: str) -> str:
-    if not value:
-        return ""
-    try:
-        parts = vRecur.from_ical(value)
-    except Exception:
-        return value
-    freq = str((parts.get("FREQ") or [""])[0])
-    text = {
-        "DAILY": "每天",
-        "WEEKLY": "每周",
-        "MONTHLY": "每月",
-        "YEARLY": "每年",
-    }.get(freq, freq)
-    byday = parts.get("BYDAY")
-    if byday:
-        text += " " + ",".join(str(item) for item in byday)
-    count = parts.get("COUNT")
-    if count:
-        text += f" 共 {count[0]} 次"
-    return text.strip()
-
-
-def _format_ics_schedule(events: list[dict[str, str]]) -> str:
-    if not events:
-        return "未解析到课程事件。"
-    lines: list[str] = []
-    for index, event in enumerate(events, start=1):
-        start = _format_datetime(event.get("DTSTART", ""), event.get("DTSTART_TZID", ""))
-        end = _format_datetime(event.get("DTEND", ""), event.get("DTEND_TZID", ""))
-        line = f"{index}. {event.get('SUMMARY') or '未命名课程'}"
-        if start or end:
-            line += f" | {start}{' - ' if start and end else ''}{end}"
-        rrule = _format_rrule(event.get("RRULE", ""))
-        if rrule:
-            line += f" | {rrule}"
-        if event.get("LOCATION"):
-            line += f" | {event['LOCATION']}"
-        lines.append(line)
-    return "\n".join(lines)
-
-
-def _parse_schedule_ics(content: str) -> tuple[list[dict[str, str]], str]:
-    events = _parse_ics_events(content)
-    return events, _format_ics_schedule(events)
+def _parse_schedule_ics(content: str) -> list[dict[str, str]]:
+    """Parse a whole ``.ics`` document into events (blocking; run it in a thread)."""
+    return _parse_ics_events(content)
 
 
 def _remove_property(component: Event, name: str) -> None:
@@ -167,7 +121,7 @@ def _python_datetime_value(value: str, tzid: str = "") -> date | datetime:
             except Exception:
                 return parsed.replace(tzinfo=LOCAL_TZ)
         return parsed
-    raise ValueError(f"无法解析 iCalendar 时间：{raw}")
+    raise UserError("ics.badTime", value=raw)
 
 
 def _event_component(event: dict[str, str]) -> Event:
@@ -192,7 +146,7 @@ def _event_component(event: dict[str, str]) -> Event:
     ):
         _remove_property(component, name)
 
-    component.add("UID", event.get("UID") or f"{uuid4().hex}@astrbot-course-schedule")
+    component.add("UID", event.get("UID") or f"{uuid4().hex}@srtb-course-schedule")
     dtstamp = event.get("DTSTAMP") or datetime.now(timezone.utc).strftime(
         "%Y%m%dT%H%M%SZ"
     )
@@ -228,7 +182,7 @@ def _serialize_schedule_ics(
     else:
         calendar = Calendar()
     if "PRODID" not in calendar:
-        calendar.add("PRODID", "-//AstrBot CourseSchedule//CN")
+        calendar.add("PRODID", "-//ShiritaiBot//Course Schedule//EN")
     if "VERSION" not in calendar:
         calendar.add("VERSION", "2.0")
     if "CALSCALE" not in calendar:

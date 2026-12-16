@@ -11,11 +11,14 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 
-from _plugin_loader import load_plugin_module
+from _plugin_loader import draw_rows, load_plugin_module, render_context, make_t
+
+T = make_t("zh-CN")
 
 PACKAGE = "course_schedule_folded_test_plugin"
 domain = load_plugin_module(PACKAGE, "domain")
 render = load_plugin_module(PACKAGE, "render")
+CTX = render_context(render)
 LOCAL_TZ = load_plugin_module(PACKAGE, "constants").LOCAL_TZ
 
 TODAY = date(2026, 9, 19)
@@ -42,7 +45,7 @@ def _names(rows: list[dict[str, object]]) -> list[str]:
 
 
 def _split(members: dict[str, object], day: date, when: datetime = AFTERNOON):
-    rows = domain.daily_member_rows(members, day, now=when)
+    rows = domain.daily_member_rows(members, day, T, now=when)
     return domain.split_folded_rows(rows)
 
 
@@ -165,11 +168,10 @@ class FoldedStripRenderTests(unittest.TestCase):
     def test_folded_strip_is_much_shorter_than_cards(self) -> None:
         folded = [self._folded_row(i) for i in range(20)]
         with_strip = Path(
-            render._draw_rows_image(
-                "课程表", [self._card_row(0)], "folded_strip.png", folded=folded
+            draw_rows(render, "课程表", [self._card_row(0)], "folded_strip.png", folded=folded
             )
         )
-        without = Path(render._draw_rows_image("课程表", [self._card_row(0)], "no_strip.png"))
+        without = Path(draw_rows(render, "课程表", [self._card_row(0)], "no_strip.png"))
         from PIL import Image
 
         with Image.open(with_strip) as a, Image.open(without) as b:
@@ -182,8 +184,7 @@ class FoldedStripRenderTests(unittest.TestCase):
 
     def test_an_image_with_only_folded_members_still_renders(self) -> None:
         path = Path(
-            render._draw_rows_image(
-                "课程表", [], "only_folded.png", folded=[self._folded_row(i) for i in range(3)]
+            draw_rows(render, "课程表", [], "only_folded.png", folded=[self._folded_row(i) for i in range(3)]
             )
         )
         self.assertTrue(path.is_file())

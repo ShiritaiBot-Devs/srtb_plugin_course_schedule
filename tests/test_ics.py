@@ -30,7 +30,7 @@ END:VCALENDAR\r
 
 class StandardICSTests(unittest.TestCase):
     def test_parse_and_expand_rrule_with_exdate(self) -> None:
-        events, _text = ics._parse_schedule_ics(SAMPLE_ICS)
+        events = ics._parse_schedule_ics(SAMPLE_ICS)
         expanded = occurrences._expand_member_occurrences(
             {"events": events},
             datetime(2026, 8, 30, tzinfo=LOCAL_TZ),
@@ -43,7 +43,7 @@ class StandardICSTests(unittest.TestCase):
         )
 
     def test_serialize_preserves_unknown_and_exception_properties(self) -> None:
-        events, _text = ics._parse_schedule_ics(SAMPLE_ICS)
+        events = ics._parse_schedule_ics(SAMPLE_ICS)
         serialized = ics._serialize_schedule_ics(events)
         self.assertIn("X-CUSTOM-PROPERTY:keep-me", serialized)
         self.assertIn("EXDATE;TZID=Asia/Shanghai:20260902T090000", serialized)
@@ -67,17 +67,17 @@ class StandardICSTests(unittest.TestCase):
             "END:VEVENT\r\n"
             "END:VCALENDAR\r\n"
         )
-        events, _text = ics._parse_schedule_ics(content)
+        events = ics._parse_schedule_ics(content)
         self.assertEqual(
             [event["SUMMARY"] for event in events], ["高等数学", "实验课"]
         )
 
     def test_rewriting_an_edited_event_keeps_extensions_and_calendar_properties(self) -> None:
         """Every edit path reserializes the event list through this function."""
-        events, _text = ics._parse_schedule_ics(SAMPLE_ICS)
+        events = ics._parse_schedule_ics(SAMPLE_ICS)
         events[0]["SUMMARY"] = "线性代数"
         content = ics._serialize_schedule_ics(events, SAMPLE_ICS)
-        reparsed, _text = ics._parse_schedule_ics(content)
+        reparsed = ics._parse_schedule_ics(content)
         self.assertEqual(reparsed[0]["SUMMARY"], "线性代数")
         self.assertIn("X-CUSTOM-PROPERTY:keep-me", content)
         self.assertIn("EXDATE;TZID=Asia/Shanghai:20260902T090000", content)

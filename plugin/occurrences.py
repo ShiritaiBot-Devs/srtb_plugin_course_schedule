@@ -174,12 +174,12 @@ def _expand_indexed_occurrences(
     start_bound: datetime,
     end_bound: datetime,
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Expand events for a window, applying 休假/调休 markers.
+    """Expand events for a window, applying day-off and make-up-day markers.
 
-    A day marked 休假 loses every occurrence that starts on it.  A day marked
-    调休 loses its own occurrences and shows the source day's courses instead,
+    A day marked as a day off loses every occurrence that starts on it.  A make-up
+    day loses its own occurrences and shows the source day's courses instead,
     shifted to the same clock times.  The source day is read from the stored
-    events directly, so marking the source day 休假 as well (the usual holiday
+    events directly, so marking the source day off as well (the usual holiday
     announcement) does not empty the make-up day.
     """
     indexed: list[tuple[int, dict[str, Any]]] = []
