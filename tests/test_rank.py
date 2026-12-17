@@ -3,7 +3,9 @@ from __future__ import annotations
 import unittest
 from datetime import date, datetime, timedelta
 
-from _plugin_loader import load_plugin_module
+from _plugin_loader import load_plugin_module, make_t
+
+T = make_t("zh-CN")
 
 PACKAGE = "course_schedule_rank_test_plugin"
 rank = load_plugin_module(PACKAGE, "rank")
@@ -40,7 +42,7 @@ class RankBoardTests(unittest.TestCase):
         summed = rank.build_rank_rows(members, start, end, metric="sum")
 
         self.assertEqual(union[0]["minutes"], 180)
-        self.assertEqual(union[0]["hours_text"], "3小时")
+        self.assertEqual(domain._format_duration_minutes(union[0]["minutes"], T), "3小时")
         self.assertEqual(union[0]["course_count"], 2)
         self.assertEqual(summed[0]["minutes"], 240)
 
@@ -136,7 +138,7 @@ class RankBoardTests(unittest.TestCase):
         self.assertEqual([row["user_id"] for row in rows], ["1", "2"])
         self.assertEqual(rows[1]["rank"], 0)
         self.assertEqual(rows[1]["minutes"], 0)
-        self.assertEqual(rows[1]["hours_text"], "0分钟")
+        self.assertEqual(domain._format_duration_minutes(rows[1]["minutes"], T), "0分钟")
 
     def test_elapsed_minutes_only_count_finished_courses(self) -> None:
         members = {
@@ -153,7 +155,8 @@ class RankBoardTests(unittest.TestCase):
 
         self.assertEqual(rows[0]["minutes"], 120)
         self.assertEqual(rows[0]["elapsed_minutes"], 60)
-        self.assertEqual(rows[0]["elapsed_text"], "1小时")
+        self.assertEqual(domain._format_duration_minutes(rows[0]["elapsed_minutes"], T), "1小时")
+        self.assertEqual(domain._format_duration_minutes(rows[0]["elapsed_minutes"], make_t("en")), "1 h")
 
     def test_progress_is_relative_to_the_leader(self) -> None:
         members = {

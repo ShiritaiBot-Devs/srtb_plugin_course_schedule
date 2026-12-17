@@ -7,15 +7,16 @@ from datetime import datetime
 from typing import Any
 
 from .constants import LOCAL_TZ
-from .domain import _display_name, _format_duration_minutes, merge_intervals
+from .domain import _display_name, merge_intervals
 from .occurrences import _expand_member_occurrences
 
-DEFAULT_RANK_PERIOD = "本周"
+# A token the range parser reads in any chat language.
+DEFAULT_RANK_PERIOD = "thisweek"
 DEFAULT_RANK_TOP_N = 20
 DEFAULT_RANK_METRIC = "union"
 RANK_MAX_RANGE_DAYS = 366
 
-_SUM_METRIC_ALIASES = {"sum", "total", "累加", "总计", "合计"}
+_SUM_METRIC_ALIASES = {"sum", "total", "累加", "总计", "合计"}  # input words, both languages
 
 
 def _normalize_metric(value: str) -> str:
@@ -127,16 +128,11 @@ def build_rank_rows(
                 "user_id": str(user_id),
                 "name": _display_name(info.get("name") or user_id),
                 "minutes": minutes,
-                "hours_text": _format_duration_minutes(minutes),
                 "elapsed_minutes": elapsed_minutes,
-                "elapsed_text": _format_duration_minutes(elapsed_minutes),
                 "course_count": len(intervals),
+                # Untitled courses all count as one name, the empty string.
                 "course_names": len(
-                    {
-                        _display_name(item.get("SUMMARY") or "").strip()
-                        or "未命名课程"
-                        for item in counted
-                    }
+                    {_display_name(item.get("SUMMARY") or "").strip() for item in counted}
                 ),
                 "all_day_count": sum(
                     1 for item in raw_occurrences if _is_all_day(item)

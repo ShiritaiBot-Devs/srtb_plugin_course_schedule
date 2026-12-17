@@ -1,0 +1,39 @@
+{
+  "group_admins_manage": {
+    "type": "bool",
+    "description": { "zh-CN": "群主和群管理员可以管理", "en": "Group owners and admins can manage" },
+    "hint": {
+      "zh-CN": "开启后，QQ 群主和群管理员与机器人主人一样，可以修改其他成员的课表、为全体成员标记休假/调休、导入和导出整个群的课表。关闭后只有机器人主人可以。",
+      "en": "When on, QQ group owners and admins can, like the bot owner, change other members' timetables, mark days off for everyone, and import or export the whole group. When off, only the bot owner can."
+    },
+    "default": true
+  },
+  "auto_import": {
+    "type": "bool",
+    "description": { "zh-CN": "自动导入 .ics 文件", "en": "Import .ics files automatically" },
+    "hint": {
+      "zh-CN": "开启后，会话里发出的 .ics 文件（或粘贴的 ICS 文本）会直接导入为发送者的课表，不需要 /导入课表。",
+      "en": "When on, a .ics file sent in the chat (or ICS text pasted into it) becomes the sender's timetable without /import_schedule."
+    },
+    "default": true
+  },
+  "fetch_avatars": {
+    "type": "bool",
+    "description": { "zh-CN": "在图片中显示 QQ 头像", "en": "Show QQ avatars in pictures" },
+    "hint": {
+      "zh-CN": "开启后，会按 QQ 号从腾讯的 q1.qlogo.cn 下载头像（缓存 1 天）。关闭后用号码末两位代替，不访问外部服务器。",
+      "en": "When on, avatars are downloaded by QQ number from Tencent's q1.qlogo.cn (cached for a day). When off, the last two digits are drawn instead and no outside server is contacted."
+    },
+    "default": true
+  },
+  "rank_top_n": {
+    "type": "int",
+    "description": { "zh-CN": "上课时长榜显示人数", "en": "Members on the ranking" },
+    "hint": {
+      "zh-CN": "上课时长榜图片最多显示多少位成员。",
+      "en": "How many members the class-hours ranking picture shows at most."
+    },
+    "slider": { "min": 5, "max": 50, "step": 1 },
+    "default": 20
+  }
+}

@@ -1,43 +1,56 @@
+"""Small helpers for reading chat input."""
+
 from __future__ import annotations
+
+from typing import Any
+
+# Words meaning "me" in a person argument, in both languages (input data).
+OWN_QUERIES = {"", "我", "自己", "本人", "me", "self", "myself", "mine"}
+# Words meaning "everyone".
+ALL_QUERIES = {"all", "everyone", "everybody", "全部", "所有", "大家", "全体", "全群"}
 
 
 def _is_own_query(query: str) -> bool:
-    return str(query or "").strip().lower() in {"", "我", "自己", "本人", "me", "self"}
+    return str(query or "").strip().lower() in OWN_QUERIES
 
 
-def _command_tail(event, value: str = "") -> str:
-    """Return the text after the command name.
+def _is_all_query(query: str) -> bool:
+    return str(query or "").strip().lower() in ALL_QUERIES
 
-    AstrBot binds only the first word after the command to a plain ``str``
-    parameter, so a range like ``2026-09-01 .. 2026-09-30`` reaches the handler
-    as its first token only.  Reading the raw message picks up the rest.
+
+def command_tail(text: str) -> str:
+    """The raw text after ``/command``.
+
+    The host binds the last ``str`` parameter to the rest of the text, but it
+    splits and re-joins it with ``shlex``, which drops quotes and fails on an
+    apostrophe.  Commands read the tail from ``event.text`` instead.
     """
-    raw = str(value or "").strip()
-    if raw:
+    raw = str(text or "").strip()
+    if not raw.startswith("/"):
         return raw
-    try:
-        getter = getattr(event, "get_message_str", None)
-        message = str(getter() if callable(getter) else getattr(event, "message_str", "") or "")
-    except Exception:
-        return ""
-    parts = message.strip().split(maxsplit=1)
+    parts = raw.split(maxsplit=1)
     return parts[1].strip() if len(parts) == 2 else ""
 
 
-def _full_command_tail(event, value: str = "") -> str:
-    """Return the whole text after the command name, not just the bound word.
+def mentions_from_segments(
+    segments: Any, *, sender_id: str = "", bot_id: str = ""
+) -> tuple[tuple[str, str], ...]:
+    """``(user_id, displayed name)`` for every ``@`` in OneBot message segments.
 
-    Commands that take several arguments (dates plus a target, for example
-    ``/调休 2026-10-11 2026-10-08 @小明``) need the rest of the message too.
-    The raw tail is used only when it genuinely continues the bound value, so
-    adapters that bind the full remainder or rewrite the text keep working.
+    ``event.text`` only holds the text segments, so a ``@member`` argument has
+    to be read here.  The bot itself, the sender and ``@all`` are left out.
     """
-    bound = _command_tail(event, value)
-    raw = _command_tail(event, "")
-    if (
-        len(raw) > len(bound)
-        and raw.startswith(bound)
-        and raw[len(bound)].isspace()
-    ):
-        return raw
-    return bound
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for segment in segments if isinstance(segments, list) else []:
+        if not isinstance(segment, dict) or segment.get("type") != "at":
+            continue
+        data = segment.get("data") if isinstance(segment.get("data"), dict) else {}
+        user_id = str(data.get("qq") or "").strip()
+        if not user_id or user_id.lower() == "all" or user_id in {bot_id, sender_id}:
+            continue
+        if user_id in seen:
+            continue
+        seen.add(user_id)
+        found.append((user_id, str(data.get("name") or "").strip().lstrip("@")))
+    return tuple(found)

@@ -8,10 +8,11 @@ import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from _plugin_loader import load_plugin_module
+from _plugin_loader import load_plugin_module, make_t
+from _service import ServiceCase
 
 PACKAGE = "course_schedule_day_override_test_plugin"
-course_schedule = load_plugin_module(PACKAGE, "course_schedule")
+T = make_t("zh-CN")
 day_off = load_plugin_module(PACKAGE, "day_off")
 domain = load_plugin_module(PACKAGE, "domain")
 occurrences = load_plugin_module(PACKAGE, "occurrences")
@@ -27,45 +28,6 @@ def _bounds(start: str, end: str = "") -> tuple[datetime, datetime]:
     return start_bound, end_bound + timedelta(days=1)
 
 
-class FakeAt:
-    def __init__(self, qq: str, name: str = ""):
-        self.qq = qq
-        self.name = name
-
-
-class FakeEvent:
-    def __init__(
-        self,
-        sender_id: str,
-        *,
-        group_id: str = "1",
-        admin: bool = False,
-        messages: list[object] | None = None,
-        self_id: str = "bot",
-    ):
-        self.sender_id = sender_id
-        self.group_id = group_id
-        self.admin = admin
-        self.messages = messages or []
-        self.self_id = self_id
-
-    def get_sender_id(self) -> str:
-        return self.sender_id
-
-    def get_sender_name(self) -> str:
-        return {"100": "小明", "200": "小红"}.get(self.sender_id, self.sender_id)
-
-    def get_group_id(self) -> str:
-        return self.group_id
-
-    def get_messages(self) -> list[object]:
-        return self.messages
-
-    def get_self_id(self) -> str:
-        return self.self_id
-
-    def is_admin(self) -> bool:
-        return self.admin
 
 
 class DayTokenTests(unittest.TestCase):
@@ -122,13 +84,15 @@ class DayTokenTests(unittest.TestCase):
 
         # 调休 passes the two dates as a pair, so a spaced 到 must keep them
         # apart instead of joining them into one range.
-        days, rest = day_off.split_day_override_args("10月11日 到 10月8日", today)
+        days, rest = day_off.split_day_override_args("10月11日 到 10月8日", today, ranges=False)
         self.assertEqual(days, [date(2026, 10, 11), date(2026, 10, 8)])
         self.assertEqual(rest, [])
 
-        # 10月1日 至 10月8日 is read as the two named days, which for 休假 has
-        # the same effect as the range above.
+        # A spaced 至 between two days is a range for 休假 (the original read it
+        # as the two named days only, which marked 2 days instead of 8).
         days, _rest = day_off.split_day_override_args("10月1日 至 10月8日", today)
+        self.assertEqual(len(days), 8)
+        days, _rest = day_off.split_day_override_args("10月1日 至 10月8日", today, ranges=False)
         self.assertEqual(days, [date(2026, 10, 1), date(2026, 10, 8)])
 
 
@@ -225,7 +189,7 @@ class DayOverrideExpansionTests(unittest.TestCase):
         rows = {
             row["user_id"]: row
             for row in domain.daily_member_rows(
-                members, date(2026, 10, 8), now=datetime(2026, 10, 8, 8, 0, tzinfo=LOCAL_TZ)
+                members, date(2026, 10, 8), T, now=datetime(2026, 10, 8, 8, 0, tzinfo=LOCAL_TZ)
             )
         }
         self.assertEqual(rows["1"]["status_key"], "holiday")
@@ -308,32 +272,27 @@ class DayOverrideStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["name"], "小明")
 
 
-class DayOverrideCommandTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temp_dir = tempfile.TemporaryDirectory()
-        base = course_schedule.CourseScheduleBase.__new__(
-            course_schedule.CourseScheduleBase
-        )
-        base._schedule_store = sqlite_store.SQLiteScheduleStore(
-            db_path=Path(self.temp_dir.name) / "schedule.sqlite3"
-        )
-        self.service = base
-        self.member = FakeEvent("100")
-        self.admin = FakeEvent("100", admin=True)
+class DayOverrideCommandTests(ServiceCase):
+    package = PACKAGE
 
-    def tearDown(self) -> None:
-        self.temp_dir.cleanup()
+    def setUp(self) -> None:
+        super().setUp()
+        # The command tests use dates in October 2026; pin "today" before them so a
+        # year-less date such as 10月1日 means October 2026 whatever the real date.
+        self.service.clock = lambda: datetime(2026, 9, 14, 12, 0, tzinfo=LOCAL_TZ)
+        self.member = self.actor("100")
+        self.admin = self.actor("100", manager=True)
 
     def _seed(self) -> None:
         async def scenario() -> None:
-            await self.service._edit_schedule_text(
+            await self.service.edit(
                 self.member,
                 "create",
                 course="数学",
                 start_time="2026-10-08 09:00",
                 end_time="2026-10-08 10:30",
             )
-            await self.service._edit_schedule_text(
+            await self.service.edit(
                 self.admin,
                 "create",
                 person="200",
@@ -349,15 +308,15 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            result = await self.service._day_override_command_text(
+            result = await self.service.marker_command(
                 self.admin, "2026-10-01", "holiday"
             )
             self.assertIn("已将 2026-10-01 标记为休假（全体成员）", result)
 
-            members = await self.service._get_scope_members(self.member)
+            members = await self.service.members(self.member)
             self.assertEqual(members["100"]["_day_overrides"]["2026-10-01"]["kind"], "holiday")
             self.assertEqual(members["200"]["_day_overrides"]["2026-10-01"]["kind"], "holiday")
-            stored = await self.service._schedule_store.list_day_overrides("group:1")
+            stored = await self.service.store.list_day_overrides("group:1")
             self.assertEqual([row["user_id"] for row in stored], ["*"])
 
         asyncio.run(scenario())
@@ -366,17 +325,17 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            own = await self.service._day_override_command_text(
+            own = await self.service.marker_command(
                 self.member, "2026-10-01", "holiday"
             )
             self.assertIn("已将 2026-10-01 标记为休假（小明(100)）", own)
 
-            denied = await self.service._day_override_command_text(
+            denied = await self.service.marker_command(
                 self.member, "2026-10-01 小红", "holiday"
             )
-            self.assertIn("需要管理员权限", denied)
+            self.assertIn("需要管理员", denied)
 
-            denied_all = await self.service._day_override_command_text(
+            denied_all = await self.service.marker_command(
                 self.member, "2026-10-01 全部", "holiday"
             )
             self.assertIn("只有管理员", denied_all)
@@ -387,20 +346,21 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            by_name = await self.service._day_override_command_text(
+            by_name = await self.service.marker_command(
                 self.admin, "2026-10-02 小红", "holiday"
             )
             self.assertIn("已将 2026-10-02 标记为休假（小红(200)）", by_name)
 
-            mention_event = FakeEvent(
-                "100", admin=True, messages=[FakeAt("bot"), FakeAt("300", "小麻瓜")]
-            )
-            by_mention = await self.service._day_override_command_text(
+            mention_event = self.actor("100", manager=True, mentions=(("300", "小麻瓜"),))
+            by_mention = await self.service.marker_command(
                 mention_event, "2026-10-03 @小麻瓜", "holiday"
             )
             self.assertIn("（300）", by_mention)
+            # On QQ the @ is a segment, not text: the tail only has the date.
+            by_segment = await self.service.marker_command(mention_event, "2026-10-04", "holiday")
+            self.assertIn("（300）", by_segment)
 
-            members = await self.service._get_scope_members(self.member)
+            members = await self.service.members(self.member)
             self.assertNotIn("2026-10-02", members["100"]["_day_overrides"])
             self.assertEqual(
                 members["200"]["_day_overrides"]["2026-10-02"]["kind"], "holiday"
@@ -412,21 +372,21 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            await self.service._day_override_command_text(
+            await self.service.marker_command(
                 self.admin, "2026-10-08", "holiday"
             )
-            cancelled = await self.service._find_schedule_text(
+            cancelled = await self.service.find(
                 self.member, time_range="2026-10-08"
             )
             self.assertIn("没有找到符合条件的课程", cancelled)
 
-            make_up = await self.service._day_override_command_text(
+            make_up = await self.service.marker_command(
                 self.admin, "2026-10-11 2026-10-08", "shift"
             )
             self.assertIn("已将 2026-10-11 标记为调休（全体成员）", make_up)
             self.assertIn("改为 2026-10-08 的课程", make_up)
 
-            moved = await self.service._find_schedule_text(
+            moved = await self.service.find(
                 self.member, time_range="2026-10-11"
             )
             self.assertIn("数学", moved)
@@ -434,7 +394,7 @@ class DayOverrideCommandTests(unittest.TestCase):
 
             # The make-up day replaces 10-11 with 10-08's timetable, so a member
             # without a 10-08 course has nothing to attend that day.
-            others = await self.service._find_schedule_text(
+            others = await self.service.find(
                 self.member, person="小红", time_range="2026-10-11"
             )
             self.assertIn("没有找到符合条件的课程", others)
@@ -445,13 +405,13 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            await self.service._day_override_command_text(
+            await self.service.marker_command(
                 self.admin, "2026-10-11", "holiday"
             )
-            await self.service._day_override_command_text(
+            await self.service.marker_command(
                 self.admin, "2026-10-11 2026-10-08 小红", "shift"
             )
-            members = await self.service._get_scope_members(self.member)
+            members = await self.service.members(self.member)
             self.assertEqual(
                 members["200"]["_day_overrides"]["2026-10-11"]["kind"], "shift"
             )
@@ -463,27 +423,27 @@ class DayOverrideCommandTests(unittest.TestCase):
 
     def test_command_parsing_and_error_messages(self) -> None:
         async def scenario() -> None:
-            missing = await self.service._day_override_command_text(
+            missing = await self.service.marker_command(
                 self.admin, "", "holiday"
             )
             self.assertIn("请提供日期", missing)
 
-            no_source = await self.service._day_override_command_text(
+            no_source = await self.service.marker_command(
                 self.admin, "2026-10-11", "shift"
             )
             self.assertIn("调休需要来源日期", no_source)
 
-            same_day = await self.service._day_override_command_text(
+            same_day = await self.service.marker_command(
                 self.admin, "2026-10-11 2026-10-11", "shift"
             )
             self.assertIn("不能和调休日期相同", same_day)
 
-            far_away = await self.service._day_override_command_text(
+            far_away = await self.service.marker_command(
                 self.admin, "2026-10-11 2030-10-08", "shift"
             )
             self.assertIn("相差不能超过", far_away)
 
-            unknown = await self.service._day_override_command_text(
+            unknown = await self.service.marker_command(
                 self.admin, "2026-10-11 2026-10-08 查无此人", "shift"
             )
             self.assertIn("没有找到成员", unknown)
@@ -494,26 +454,26 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            marked = await self.service._day_override_command_text(
+            marked = await self.service.marker_command(
                 self.admin, "10月1日至10月8日", "holiday"
             )
             self.assertIn("已将 2026-10-01 至 2026-10-08 标记为休假（全体成员，共 8 天）", marked)
 
-            listed = await self.service._day_override_list_text(self.member)
+            listed = await self.service.list_markers(self.member)
             self.assertIn("共 8 条", listed)
             self.assertIn("2026-10-01 休假：当天课程全部取消（全体成员）", listed)
 
-            cancelled = await self.service._day_override_clear_command_text(
+            cancelled = await self.service.clear_command(
                 self.admin, "10月1日至10月8日"
             )
             self.assertIn(
                 "已取消 2026-10-01 至 2026-10-08 的休假标记（全体成员，共 8 天）", cancelled
             )
             self.assertEqual(
-                await self.service._schedule_store.list_day_overrides("group:1"), []
+                await self.service.store.list_day_overrides("group:1"), []
             )
             self.assertIn(
-                "没有可取消", await self.service._day_override_clear_command_text(
+                "没有可取消", await self.service.clear_command(
                     self.admin, "10月1日"
                 )
             )
@@ -524,22 +484,22 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            await self.service._day_override_command_text(
+            await self.service.marker_command(
                 self.admin, "2026-10-01", "holiday"
             )
-            blocked = await self.service._day_override_clear_command_text(
+            blocked = await self.service.clear_command(
                 self.member, "2026-10-01"
             )
             self.assertIn("请让管理员使用 /销假 取消", blocked)
             self.assertEqual(
-                len(await self.service._schedule_store.list_day_overrides("group:1")), 1
+                len(await self.service.store.list_day_overrides("group:1")), 1
             )
 
-            own = await self.service._day_override_command_text(
+            own = await self.service.marker_command(
                 self.member, "2026-10-02", "holiday"
             )
             self.assertIn("小明(100)", own)
-            removed = await self.service._day_override_clear_command_text(
+            removed = await self.service.clear_command(
                 self.member, "2026-10-02"
             )
             self.assertIn("已取消 2026-10-02 的休假标记（小明(100)）", removed)
@@ -550,24 +510,24 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            private = FakeEvent("100", group_id="")
-            await self.service._edit_schedule_text(
+            private = self.actor("100", group=False)
+            await self.service.edit(
                 private,
                 "create",
                 course="数学",
                 start_time="2026-10-08 09:00",
                 end_time="2026-10-08 10:30",
             )
-            result = await self.service._day_override_command_text(
+            result = await self.service.marker_command(
                 private, "2026-10-01 小红", "holiday"
             )
             self.assertIn("私聊只能标记自己的假期", result)
 
-            own = await self.service._day_override_command_text(
+            own = await self.service.marker_command(
                 private, "2026-10-01", "holiday"
             )
             self.assertIn("已将 2026-10-01 标记为休假（小明(100)）", own)
-            rows = await self.service._schedule_store.list_day_overrides("private:100")
+            rows = await self.service.store.list_day_overrides("private:100")
             self.assertEqual([row["user_id"] for row in rows], ["100"])
 
         asyncio.run(scenario())
@@ -576,22 +536,24 @@ class DayOverrideCommandTests(unittest.TestCase):
         self._seed()
 
         async def scenario() -> None:
-            await self.service._day_override_command_text(
+            await self.service.marker_command(
                 self.admin, "2026-10-08", "holiday"
             )
-            await self.service._day_override_command_text(
+            await self.service.marker_command(
                 self.admin, "2026-10-11 2026-10-08", "shift"
             )
             holiday_rows = domain.daily_member_rows(
-                await self.service._get_scope_members(self.member),
+                await self.service.members(self.member),
                 date(2026, 10, 8),
+                T,
                 now=datetime(2026, 10, 8, 8, 0, tzinfo=LOCAL_TZ),
             )
             self.assertTrue(all(row["status_key"] == "holiday" for row in holiday_rows))
 
             make_up_rows = domain.daily_member_rows(
-                await self.service._get_scope_members(self.member),
+                await self.service.members(self.member),
                 date(2026, 10, 11),
+                T,
                 now=datetime(2026, 10, 11, 8, 0, tzinfo=LOCAL_TZ),
             )
             mine = next(row for row in make_up_rows if row["user_id"] == "100")

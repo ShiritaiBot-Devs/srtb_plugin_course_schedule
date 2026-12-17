@@ -1,4 +1,9 @@
-"""Domain operations for agent-facing course schedule tools."""
+"""Domain operations shared by the commands, the AI tools and the pictures.
+
+Nothing here knows the chat language: functions that produce text take a
+translator ``t(key, **params)`` (the plugin's ``self.t``), and validation
+failures raise ``UserError`` with a catalog key.
+"""
 
 from __future__ import annotations
 
@@ -10,8 +15,9 @@ from uuid import uuid4
 from icalendar import vRecur
 
 from .constants import DAY_OVERRIDE_HOLIDAY, DAY_OVERRIDE_SHIFT, LOCAL_TZ
+from .errors import Translate, UserError
+from .ics import _parse_ics_datetime_obj, check_rrule
 from .occurrences import _expand_member_occurrences, _member_day_overrides
-from .ics import _parse_ics_datetime_obj
 
 
 def normalize_datetime(value: str) -> str:
@@ -25,7 +31,7 @@ def normalize_datetime(value: str) -> str:
                 parsed = parsed.replace(tzinfo=LOCAL_TZ)
             parsed = parsed.astimezone(LOCAL_TZ)
         except ValueError as exc:
-            raise ValueError(f"无法解析时间“{raw}”，请使用 YYYY-MM-DD HH:MM 或 iCalendar 格式。") from exc
+            raise UserError("course.badTime", value=raw) from exc
     return parsed.strftime("%Y%m%dT%H%M%S")
 
 
@@ -41,15 +47,15 @@ def make_event(
 ) -> dict[str, str]:
     summary = str(course or "").strip()
     if not summary:
-        raise ValueError("course 不能为空。")
+        raise UserError("course.nameRequired")
     start = normalize_datetime(start_time)
     end = normalize_datetime(end_time)
     start_obj = _parse_ics_datetime_obj(start)
     end_obj = _parse_ics_datetime_obj(end)
     if not start_obj or not end_obj or end_obj <= start_obj:
-        raise ValueError("end_time 必须晚于 start_time。")
+        raise UserError("course.endBeforeStart")
     event = {
-        "UID": uid or f"{uuid4().hex}@astrbot-course-schedule",
+        "UID": uid or f"{uuid4().hex}@srtb-course-schedule",
         "SUMMARY": summary,
         "DTSTART": start,
         "DTEND": end,
@@ -63,44 +69,46 @@ def make_event(
         try:
             parsed_rule = vRecur.from_ical(rule_text)
         except Exception as exc:
-            raise ValueError(f"rrule 无法解析：{rule_text}") from exc
+            raise UserError("course.badRrule", value=rule_text) from exc
         if not parsed_rule.get("FREQ"):
-            raise ValueError("rrule 必须包含 FREQ，例如 FREQ=WEEKLY;BYDAY=MO。")
+            raise UserError("course.rruleNeedsFreq")
+        check_rrule(rule_text, summary)
         event["RRULE"] = rule_text
     return event
 
 
-def _format_duration_minutes(minutes: int) -> str:
+def _format_duration_minutes(minutes: int, t: Translate) -> str:
     minutes = max(0, int(minutes))
     hours, remainder = divmod(minutes, 60)
     if hours and remainder:
-        return f"{hours}小时{remainder}分钟"
+        return t("duration.hoursMinutes", hours=hours, minutes=remainder)
     if hours:
-        return f"{hours}小时"
-    return f"{minutes}分钟"
+        return t("duration.hours", count=hours)
+    return t("duration.minutes", count=minutes)
 
 
-def _format_remaining(delta: timedelta) -> str:
+def _format_remaining(delta: timedelta, t: Translate) -> str:
     seconds = max(0, int(delta.total_seconds()))
     minutes = (seconds + 59) // 60
     if minutes < 1:
-        return "不到1分钟"
+        return t("duration.underMinute")
     days, minutes = divmod(minutes, 24 * 60)
     if days:
         hours, remainder = divmod(minutes, 60)
-        parts = [f"{days}天"]
+        if hours and remainder:
+            return t("duration.daysHoursMinutes", days=days, hours=hours, minutes=remainder)
         if hours:
-            parts.append(f"{hours}小时")
+            return t("duration.daysHours", days=days, hours=hours)
         if remainder:
-            parts.append(f"{remainder}分钟")
-        return "".join(parts)
-    return _format_duration_minutes(minutes)
+            return t("duration.daysMinutes", days=days, minutes=remainder)
+        return t("duration.days", count=days)
+    return _format_duration_minutes(minutes, t)
 
 
-def _daily_row_course(occurrence: dict[str, Any] | None) -> tuple[str, str]:
+def _daily_row_course(occurrence: dict[str, Any] | None, t: Translate) -> tuple[str, str]:
     if not occurrence:
-        return "暂无课程安排", ""
-    course = str(occurrence.get("SUMMARY") or "未命名课程")
+        return t("day.noCourse"), ""
+    course = str(occurrence.get("SUMMARY") or "").strip() or t("course.untitled")
     location = str(occurrence.get("LOCATION") or "").strip()
     return course, location
 
@@ -117,6 +125,7 @@ def _display_name(value: Any) -> str:
 def daily_member_rows(
     members: dict[str, Any],
     target: date,
+    t: Translate,
     *,
     now: datetime | None = None,
     member_ids: list[str] | None = None,
@@ -155,7 +164,7 @@ def daily_member_rows(
         )
         shift_note = ""
         if override_source:
-            shift_note = f"调休 · 按 {date.fromisoformat(override_source):%m-%d} 的课表"
+            shift_note = t("day.shiftNote", source=f"{date.fromisoformat(override_source):%m-%d}")
         active = next(
             (
                 item
@@ -180,18 +189,18 @@ def daily_member_rows(
         if holiday:
             state = "holiday"
             featured = None
-            status = "今日休假" if is_today else "当天休假"
-            countdown_label = "假期状态"
-            countdown = "当天课程全部取消"
+            status = t("day.status.holidayToday" if is_today else "day.status.holiday")
+            countdown_label = t("day.label.holiday")
+            countdown = t("day.holidayCancelled")
             progress = 0.0
             sort_time = float("inf")
             sort_priority = 3
         elif active:
             state = "active"
             featured = active
-            status = "正在上课"
-            countdown_label = "距下课"
-            countdown = _format_remaining(active["_end"] - current)
+            status = t("day.status.active")
+            countdown_label = t("day.label.untilEnd")
+            countdown = _format_remaining(active["_end"] - current, t)
             progress = min(
                 1.0,
                 max(
@@ -205,59 +214,59 @@ def daily_member_rows(
         elif upcoming:
             state = "upcoming"
             featured = upcoming
-            status = "下一节即将上课"
-            countdown_label = "距上课"
-            countdown = _format_remaining(upcoming["_start"] - current)
+            status = t("day.status.upcoming")
+            countdown_label = t("day.label.untilStart")
+            countdown = _format_remaining(upcoming["_start"] - current, t)
             progress = 0.0
             sort_time = upcoming["_start"].timestamp()
             sort_priority = 1
         elif occurrences and target <= current.date():
             state = "finished"
             featured = occurrences[-1]
-            status = "今日课程已结束" if is_today else "当天课程已结束"
-            countdown_label = "课程状态"
-            countdown = "今天的课程都上完啦" if is_today else "这一天的课程都上完啦"
+            status = t("day.status.finishedToday" if is_today else "day.status.finished")
+            countdown_label = t("day.label.state")
+            countdown = t("day.finishedToday" if is_today else "day.finished")
             progress = 1.0
             sort_time = -occurrences[-1]["_end"].timestamp()
             sort_priority = 2
         elif occurrences:
             state = "upcoming"
             featured = occurrences[0]
-            status = "下一节即将上课"
-            countdown_label = "距上课"
-            countdown = _format_remaining(occurrences[0]["_start"] - current)
+            status = t("day.status.upcoming")
+            countdown_label = t("day.label.untilStart")
+            countdown = _format_remaining(occurrences[0]["_start"] - current, t)
             progress = 0.0
             sort_time = occurrences[0]["_start"].timestamp()
             sort_priority = 1
         else:
             state = "none"
             featured = None
-            status = "今日无课" if is_today else "当天无课"
-            countdown_label = "课程状态"
-            countdown = "休息日，安排得明明白白"
+            status = t("day.status.noneToday" if is_today else "day.status.none")
+            countdown_label = t("day.label.state")
+            countdown = t("day.restDay")
             progress = 0.0
             sort_time = float("inf")
             sort_priority = 3
 
-        course, location = _daily_row_course(featured)
+        course, location = _daily_row_course(featured, t)
         if holiday:
-            course = "休假 · 无课程安排"
+            course = t("day.holidayCourse")
             location = ""
             duration_minutes = 0
             duration = "—"
-            time_text = "当天课程已全部取消"
+            time_text = t("day.holidayTime")
         elif featured:
             duration_minutes = max(
                 1, round((featured["_end"] - featured["_start"]).total_seconds() / 60)
             )
-            duration = _format_duration_minutes(duration_minutes)
+            duration = _format_duration_minutes(duration_minutes, t)
             time_text = f"{featured['_start']:%H:%M} - {featured['_end']:%H:%M}"
             if shift_note:
                 time_text = f"{shift_note}   ·   {time_text}"
         else:
             duration_minutes = 0
             duration = "—"
-            time_text = "今天没有安排课程" if is_today else "当天没有安排课程"
+            time_text = t("day.noCourseToday" if is_today else "day.noCourseThatDay")
 
         result.append(
             {

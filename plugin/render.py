@@ -1,11 +1,20 @@
+"""Pillow rendering of the day view and the rank board (blocking: run in a thread).
+
+Every text drawn here arrives already translated, so this module has no idea
+of the chat language; ``RenderContext`` carries the few fixed labels and the
+folders to write to.
+"""
+
 from __future__ import annotations
 
 import os
+import re
+import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from datetime import date
+from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
@@ -14,7 +23,18 @@ from urllib.request import urlopen
 from PIL import Image, ImageDraw, ImageFont
 
 from .constants import FONT_DIR
-from .files import _plugin_data_dir_path
+
+
+@dataclass(frozen=True)
+class RenderContext:
+    """Where a render writes, whether it may fetch avatars, and its fixed labels."""
+
+    images_dir: Path
+    avatars_dir: Path
+    fetch_avatars: bool
+    unknown_member: str
+    empty_text: str
+    elapsed: str  # template with {ms}, appended to the footer
 
 
 _EMOJI_FONT_NAMES = (
@@ -32,30 +52,64 @@ _EMOJI_FONT_NAMES = (
 )
 
 
+# Installed CJK fonts, used for the characters the bundled subset leaves out
+# (rare hanzi, most traditional characters, Hangul) and as the primary font if
+# the bundled files are missing.
+_SYSTEM_CJK_FONTS = (
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", True),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", False),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", True),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", False),
+    ("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", False),
+    ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", False),
+    ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", False),
+    ("/System/Library/Fonts/PingFang.ttc", False),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", False),
+    ("C:/Windows/Fonts/msyh.ttc", False),
+    ("C:/Windows/Fonts/simsun.ttc", False),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", True),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", False),
+)
+
+
+def _system_font_candidates(bold: bool = False) -> list[str]:
+    return [path for path, is_bold in _SYSTEM_CJK_FONTS if bold or not is_bold]
+
+
 def _font_candidates(bold: bool = False) -> list[str]:
     return [
-        str(FONT_DIR / "NotoSansCJKsc-Bold.otf") if bold else "",
-        str(FONT_DIR / "NotoSansCJKsc-Regular.otf"),
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc" if bold else "",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        str(FONT_DIR / "NotoSansCJKsc-Bold-subset.otf") if bold else "",
+        str(FONT_DIR / "NotoSansCJKsc-Regular-subset.otf"),
+        *_system_font_candidates(bold),
     ]
 
 
 def _emoji_font_candidates() -> list[str]:
+    # Installed colour fonts first: the bundled Noto Emoji is monochrome and only
+    # the last resort.
     roots = [
-        FONT_DIR,
         Path("/usr/share/fonts/truetype/noto"),
         Path("/usr/share/fonts/opentype/noto"),
         Path("/usr/share/fonts/truetype/emoji"),
+        Path("/usr/share/fonts/noto"),
         Path("/usr/share/texmf-dist/fonts/truetype/google/noto-emoji"),
         Path("/usr/share/texmf-dist/fonts/truetype/public/twemoji-colr"),
         Path("/System/Library/Fonts"),
         Path("C:/Windows/Fonts"),
+        FONT_DIR,
     ]
     return [str(root / name) for root in roots for name in _EMOJI_FONT_NAMES]
+
+
+@lru_cache(maxsize=64)
+def _system_fonts(size: int, bold: bool) -> tuple[ImageFont.FreeTypeFont, ...]:
+    """Installed CJK fonts at ``size``, for characters the primary font lacks."""
+    fonts: list[ImageFont.FreeTypeFont] = []
+    for candidate in _system_font_candidates(bold):
+        if Path(candidate).exists():
+            with suppress(OSError):
+                fonts.append(ImageFont.truetype(candidate, size))
+    return tuple(fonts)
 
 
 @lru_cache(maxsize=128)
@@ -280,6 +334,14 @@ def _font_for_cluster(
     """
     primary = _load_font(size, bold=bold)
     if not _is_emoji_cluster(cluster):
+        if cluster.isspace() or _font_supports(primary, cluster) or not _has_real_font(primary):
+            return primary, False, 1.0
+        # Outside the bundled subset: borrow the glyph from an installed font.
+        for fallback in _system_fonts(size, bold):
+            if getattr(fallback, "path", None) != getattr(primary, "path", None) and _font_supports(
+                fallback, cluster
+            ):
+                return fallback, False, 1.0
         return primary, False, 1.0
 
     if _font_supports(primary, cluster) and _font_has_visible_glyph(primary, cluster):
@@ -515,7 +577,7 @@ def _download_avatar(user_id: str, size: int) -> Image.Image | None:
 
 def _fallback_avatar(user_id: str, size: int) -> Image.Image:
     avatar = Image.new("RGB", (size, size), "#dbe4f0")
-    font = _load_font(22, bold=True)
+    font = _load_font(max(12, size * 22 // 76), bold=True)
     label = user_id[-2:] if user_id else "?"
     ImageDraw.Draw(avatar).text(
         (size / 2, size / 2), label, fill="#40516b", font=font, anchor="mm"
@@ -551,16 +613,24 @@ def _write_avatar_cache(path: Path, avatar: Image.Image) -> None:
 
 
 def _remember_avatar(key: tuple[str, int], avatar: Image.Image, now: float, ttl: float) -> None:
-    """Keep one avatar in memory until ``now + ttl``, evicting the oldest first."""
-    while len(_AVATAR_MEMORY_CACHE) >= _AVATAR_MEMORY_CACHE_MAX:
-        oldest = min(_AVATAR_MEMORY_CACHE, key=lambda item: _AVATAR_MEMORY_CACHE[item][0])
-        _AVATAR_MEMORY_CACHE.pop(oldest, None)
-    _AVATAR_MEMORY_CACHE[key] = (now + ttl, avatar)
+    """Keep one avatar in memory until ``now + ttl``, evicting the oldest first.
+
+    Renders run in worker threads and prefetch avatars in a pool, so the
+    eviction scan holds a lock: ``min()`` over a dict another thread is
+    inserting into raises "dictionary changed size during iteration".
+    """
+    with _AVATAR_LOCK:
+        while len(_AVATAR_MEMORY_CACHE) >= _AVATAR_MEMORY_CACHE_MAX:
+            oldest = min(_AVATAR_MEMORY_CACHE, key=lambda item: _AVATAR_MEMORY_CACHE[item][0])
+            _AVATAR_MEMORY_CACHE.pop(oldest, None)
+        _AVATAR_MEMORY_CACHE[key] = (now + ttl, avatar)
 
 
-def _fetch_avatar(user_id: str, size: int) -> Image.Image:
+def _fetch_avatar(user_id: str, size: int, context: RenderContext) -> Image.Image:
     """Return one member's avatar, preferring the on-disk TTL cache.
 
+    Only QQ numbers are fetched (from Tencent's ``q1.qlogo.cn``), and only when
+    the ``fetch_avatars`` setting is on; everyone else gets a drawn placeholder.
     Fetching an avatar is the slowest part of a card, so a hit is served from
     memory and a download is written to disk.  Both layers expire: the
     in-memory entry is re-checked on every call, so a process that runs for
@@ -569,13 +639,15 @@ def _fetch_avatar(user_id: str, size: int) -> Image.Image:
     an unreachable avatar host does not add its timeout to every render, short
     enough that a network blip does not leave a placeholder for a whole day.
     """
+    if not context.fetch_avatars or not _QQ_NUMBER.fullmatch(user_id or ""):
+        return _fallback_avatar(user_id, size)
     now = time.time()
     key = (user_id, size)
     entry = _AVATAR_MEMORY_CACHE.get(key)
     if entry is not None and entry[0] > now:
         return entry[1]
 
-    cache_path = _avatar_cache_path(user_id, size)
+    cache_path = _avatar_cache_path(context.avatars_dir, user_id, size)
     avatar = _read_avatar_cache(cache_path, now)
     if avatar is not None:
         _remember_avatar(key, avatar, now, AVATAR_CACHE_TTL_SECONDS)
@@ -609,6 +681,14 @@ AVATAR_FAILURE_TTL_SECONDS = 10 * 60
 # In-memory layer of the avatar cache: (user_id, size) -> (expiry, image).
 _AVATAR_MEMORY_CACHE: dict[tuple[str, int], tuple[float, Image.Image]] = {}
 _AVATAR_MEMORY_CACHE_MAX = 512
+_AVATAR_LOCK = threading.Lock()
+_QQ_NUMBER = re.compile(r"[1-9][0-9]{4,11}")
+
+
+def clear_avatar_memory() -> None:
+    """Drop the in-memory avatars (the plugin calls it from ``terminate``)."""
+    with _AVATAR_LOCK:
+        _AVATAR_MEMORY_CACHE.clear()
 
 
 # Output format: JPEG keeps the encoder fast (several times quicker than PNG on
@@ -631,17 +711,12 @@ OUTPUT_MAX_AGE_SECONDS = 24 * 60 * 60
 _AVATAR_TMP_MAX_AGE_SECONDS = 60 * 60
 
 
-@lru_cache(maxsize=1)
-def _avatar_cache_dir() -> Path:
-    return _plugin_data_dir_path("avatars")
-
-
-def _avatar_cache_path(user_id: str, size: int) -> Path:
+def _avatar_cache_path(directory: Path, user_id: str, size: int) -> Path:
     safe = "".join(
         character if character.isalnum() or character in "._-" else "_"
         for character in user_id
     )[:64]
-    return _avatar_cache_dir() / f"{safe or 'unknown'}_{size}.png"
+    return directory / f"{safe or 'unknown'}_{size}.png"
 
 
 def _prune_old_outputs(directory: Path) -> None:
@@ -658,7 +733,7 @@ def _prune_avatar_cache(directory: Path) -> None:
     """Drop expired avatars and abandoned temp files from the cache directory.
 
     Entries expire on read, so this only reclaims space for members that are no
-    longer rendered; without it the directory would keep one file per QQ号 that
+    longer rendered; without it the directory would keep one file per QQ number that
     ever appeared in a card.
     """
     now = time.time()
@@ -679,11 +754,13 @@ def _prune_avatar_cache(directory: Path) -> None:
         pass
 
 
-def _save_output_image(image: Image.Image, filename: str) -> str:
+def _save_output_image(image: Image.Image, filename: str, context: RenderContext) -> str:
     """Save the rendered card and return its path in the configured format."""
-    directory = _plugin_data_dir_path("images")
+    directory = context.images_dir
+    directory.mkdir(parents=True, exist_ok=True)
     _prune_old_outputs(directory)
-    _prune_avatar_cache(_avatar_cache_dir())
+    if context.avatars_dir.is_dir():
+        _prune_avatar_cache(context.avatars_dir)
     path = directory / Path(filename).with_suffix(IMAGE_EXTENSION).name
     if image.mode != "RGB":
         image = image.convert("RGB")
@@ -697,13 +774,15 @@ def _save_output_image(image: Image.Image, filename: str) -> str:
     return str(path)
 
 
-def _prefetch_avatars(user_ids: list[object], size: int) -> None:
+def _prefetch_avatars(user_ids: list[object], size: int, context: RenderContext) -> None:
+    if not context.fetch_avatars:
+        return
     unique = [uid for uid in dict.fromkeys(str(uid or "") for uid in user_ids) if uid]
     if len(unique) <= 1:
         return
     workers = min(_AVATAR_WORKERS, len(unique))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(lambda uid: _fetch_avatar(uid, size), unique))
+        list(pool.map(lambda uid: _fetch_avatar(uid, size, context), unique))
 
 
 # Foreground, badge background and accent per card status.  A module constant
@@ -759,14 +838,15 @@ def _draw_folded_members(
     left: int,
     top: int,
     inner_width: int,
+    context: RenderContext,
     *,
-    title: str = "今天已经没有课的群友",
+    title: str,
     card_fill: str = "#ffffff",
 ) -> int:
     """Draw idle members as compact avatar + nickname cells; returns the height.
 
-    The title counts the members instead of repeating a status per cell, which
-    is what keeps the section to one line of text per row of avatars.
+    The title (which includes the member count) replaces a status per cell,
+    which is what keeps the section to one line of text per row of avatars.
     """
     if not rows:
         return 0
@@ -778,7 +858,7 @@ def _draw_folded_members(
     _draw_rich_text(
         draw,
         (left + _FOLDED_PAD_X, top + _FOLDED_PAD_Y),
-        f"{title} · {len(rows)} 人",
+        title,
         19,
         "#475569",
         bold=True,
@@ -786,15 +866,15 @@ def _draw_folded_members(
 
     columns = _folded_columns(inner_width)
     grid_top = top + _FOLDED_PAD_Y + _FOLDED_TITLE_HEIGHT
-    _prefetch_avatars([row.get("user_id") for row in rows], FOLDED_AVATAR_SIZE)
+    _prefetch_avatars([row.get("user_id") for row in rows], FOLDED_AVATAR_SIZE, context)
     for index, row in enumerate(rows):
         column = index % columns
         line = index // columns
         cell_left = left + _FOLDED_PAD_X + column * _FOLDED_CELL_WIDTH
         cell_top = grid_top + line * _FOLDED_ROW_HEIGHT
-        avatar = _fetch_avatar(str(row.get("user_id") or ""), FOLDED_AVATAR_SIZE)
+        avatar = _fetch_avatar(str(row.get("user_id") or ""), FOLDED_AVATAR_SIZE, context)
         image.paste(avatar, (cell_left, cell_top), avatar)
-        name = str(row.get("name") or row.get("user_id") or "未知成员")
+        name = str(row.get("name") or row.get("user_id") or context.unknown_member)
         _draw_rich_text(
             draw,
             (cell_left + FOLDED_AVATAR_SIZE + 12, cell_top + 11),
@@ -806,66 +886,10 @@ def _draw_folded_members(
     return height
 
 
-def _rank_status_key(rank: int) -> str:
+def rank_status_key(rank: int) -> str:
     if rank <= 0:
         return "none"
     return "rank" if rank > 3 else f"rank{rank}"
-
-
-def _rank_card(row: dict[str, object]) -> dict[str, object]:
-    """Map one ranking row onto the shared course-card layout."""
-    rank = int(row.get("rank") or 0)
-    if rank:
-        duration = (
-            f"已上 {row.get('elapsed_text') or '0分钟'}"
-            f" / 共 {row.get('hours_text') or '0分钟'}"
-        )
-        countdown = f"{round(float(row.get('progress') or 0.0) * 100)}%"
-    else:
-        duration = "统计区间内没有课程"
-        countdown = "—"
-    return {
-        "user_id": str(row.get("user_id") or ""),
-        "name": str(row.get("name") or row.get("user_id") or "未知成员"),
-        "status_key": _rank_status_key(rank),
-        "status": f"#{rank}" if rank else "无课",
-        "course": str(row.get("hours_text") or "0分钟"),
-        "time": (
-            f"{int(row.get('course_count') or 0)} 节 · "
-            f"{int(row.get('course_names') or 0)} 门课"
-        ),
-        "duration": duration,
-        "progress": float(row.get("progress") or 0.0),
-        "countdown_label": "时长占比",
-        "countdown": countdown,
-    }
-
-
-def _draw_rank_image(
-    title: str,
-    rows: list[dict[str, object]],
-    filename: str,
-    *,
-    subtitle: str,
-    footer: str,
-    top_n: int = 0,
-    started_at: float | None = None,
-) -> str:
-    """Render a class-hours leaderboard on the shared member-card layout."""
-    shown = rows[:top_n] if top_n and len(rows) > top_n else rows
-    return _draw_rows_image(
-        title,
-        [_rank_card(row) for row in shown],
-        filename,
-        subtitle=subtitle,
-        legend=[
-            ("none", "同一时段冲突的课程只计一次"),
-            ("none", "全天日程不计入时长"),
-        ],
-        duration_label="",
-        footer=footer,
-        started_at=started_at,
-    )
 
 
 def _draw_badge(
@@ -912,33 +936,26 @@ def _draw_progress(
         )
 
 
-FOOTER_LIVE = "实时状态 · 课程时间以本地时区为准"
-FOOTER_ARCHIVE = "历史课表 · 课程时间以本地时区为准"
-FOOTER_PLANNED = "课程安排 · 课程时间以本地时区为准"
-
-
-def schedule_footer(selected: date, today: date) -> str:
-    """Footer line for one day view, so a past day is not called "live"."""
-    if selected < today:
-        return FOOTER_ARCHIVE
-    if selected > today:
-        return FOOTER_PLANNED
-    return FOOTER_LIVE
-
-
 def _draw_rows_image(
     title: str,
     rows: list[dict[str, object]],
     filename: str,
+    context: RenderContext,
     *,
-    subtitle: str | None = None,
-    legend: list[tuple[str, str]] | None = None,
+    subtitle: str,
+    legend: list[tuple[str, str]],
+    footer: str,
     folded: list[dict[str, object]] | None = None,
-    folded_title: str = "没有课的群友",
-    duration_label: str = "本节持续",
-    footer: str = FOOTER_LIVE,
+    folded_title: str = "",
+    duration_label: str = "",
     started_at: float | None = None,
 ) -> str:
+    """Draw member cards (and the folded strip) and save a JPEG; returns its path.
+
+    ``rows`` carry already translated texts: ``name``, ``status``, ``course``,
+    ``time``, ``location``, ``duration``, ``countdown_label``, ``countdown``,
+    plus ``status_key``, ``progress`` and ``user_id``.
+    """
     width = 1240
     header_height = 202
     card_gap = 16
@@ -951,7 +968,7 @@ def _draw_rows_image(
     # the drawing pass, so the two can never disagree about a line break.
     name_line_groups = [
         _wrap_rich_text(
-            str(row.get("name") or row.get("user_id") or "未知成员"), 27, name_width, True
+            str(row.get("name") or row.get("user_id") or context.unknown_member), 27, name_width, True
         )
         for row in rows
     ]
@@ -975,8 +992,6 @@ def _draw_rows_image(
     image = Image.new("RGB", (width, height), "#f5f7fc")
     draw = ImageDraw.Draw(image)
 
-    body_font = _load_font(20)
-    small_font = _load_font(17)
     badge_font = _load_font(16, bold=True)
 
     header_top = (30, 41, 72)
@@ -991,42 +1006,11 @@ def _draw_rows_image(
     draw.ellipse((width - 190, -105, width + 70, 155), fill="#496a9d")
     draw.ellipse((width - 90, 70, width + 90, 250), fill="#3e5b8d")
     _draw_rich_text(draw, (42, 32), title, 40, "#ffffff", bold=True, max_width=760)
-    if subtitle is None:
-        active_count = sum(row.get("status_key") == "active" for row in rows)
-        upcoming_count = sum(
-            row.get("status_key") in ("upcoming", "scheduled") for row in rows
-        )
-        # Folded members are still members, so they count towards the total.
-        total = len(rows) + len(folded)
-        subtitle = (
-            f"共 {total} 位成员  ·  {active_count} 人正在上课  ·  "
-            f"{upcoming_count} 人待上课"
-        )
-    _draw_rich_text(draw, (44, 92), subtitle, 20, "#dbeafe")
+    _draw_rich_text(draw, (44, 92), subtitle, 20, "#dbeafe", max_width=width - 88)
 
     legend_top = 143
     legend_left = 44
-    if legend is None:
-        # Only explain the colours a card actually shows.  Members who are done
-        # for the day are folded into the strip below, so "今日已结束" would
-        # otherwise be advertised on an image that has no such card.
-        present = {str(row.get("status_key") or "") for row in rows}
-        legend_items = [
-            (status_key, label)
-            for status_key, label in (
-                ("active", "正在上课"),
-                ("upcoming", "下一节即将上"),
-                ("finished", "今日已结束"),
-            )
-            if status_key in present
-        ]
-        if "holiday" in present:
-            legend_items.append(("holiday", "休假"))
-        if any(row.get("override_note") for row in rows):
-            legend_items.append(("scheduled", "调休上课"))
-    else:
-        legend_items = list(legend)
-    for status_key, label in legend_items:
+    for status_key, label in legend:
         _foreground, _background, accent = _status_colors(status_key)
         draw.ellipse((legend_left, legend_top + 10, legend_left + 10, legend_top + 20), fill=accent)
         _draw_rich_text(draw, (legend_left + 18, legend_top), label, 17, "#e2e8f0")
@@ -1034,9 +1018,12 @@ def _draw_rows_image(
 
     if not rows and not folded:
         draw.rounded_rectangle((36, header_height, width - 36, header_height + 140), radius=22, fill="#ffffff")
-        draw.text((width / 2, header_height + 70), "暂无成员课程数据", fill="#64748b", font=body_font, anchor="mm")
+        empty_width = _rich_width(context.empty_text, 20)
+        _draw_rich_text(
+            draw, (width / 2 - empty_width / 2, header_height + 58), context.empty_text, 20, "#64748b"
+        )
 
-    _prefetch_avatars([row.get("user_id") for row in rows], AVATAR_SIZE)
+    _prefetch_avatars([row.get("user_id") for row in rows], AVATAR_SIZE, context)
 
     for index, row in enumerate(rows):
         top = header_height + card_offsets[index] + index * card_gap
@@ -1049,13 +1036,13 @@ def _draw_rows_image(
         draw.rounded_rectangle((left, top, right, top + card_height), radius=22, fill=card_fill)
         draw.rounded_rectangle((left, top, left + 8, top + card_height), radius=4, fill=accent)
 
-        avatar = _fetch_avatar(str(row.get("user_id") or ""), AVATAR_SIZE)
+        avatar = _fetch_avatar(str(row.get("user_id") or ""), AVATAR_SIZE, context)
         image.paste(avatar, (62, top + 40), avatar)
         name_lines = name_line_groups[index]
         _draw_wrapped_rich_text(
             draw,
             (158, top + 31),
-            str(row.get("name") or row.get("user_id") or "未知成员"),
+            str(row.get("name") or row.get("user_id") or context.unknown_member),
             27,
             "#17233c",
             name_width,
@@ -1074,7 +1061,7 @@ def _draw_rows_image(
         _draw_rich_text(
             draw,
             (430, top + 25),
-            str(row.get("course") or "暂无课程安排"),
+            str(row.get("course") or ""),
             26,
             "#17233c" if status_key != "none" else "#64748b",
             bold=True,
@@ -1113,6 +1100,7 @@ def _draw_rows_image(
         card_left,
         folded_top,
         card_inner_width,
+        context,
         title=folded_title,
     )
 
@@ -1122,13 +1110,8 @@ def _draw_rows_image(
         footer_top = header_height + 140
     if started_at is not None:
         elapsed_ms = (time.perf_counter() - started_at) * 1000
-        footer = f"{footer}  ·  生成耗时 {elapsed_ms:.0f} ms"
-    draw.text(
-        (width / 2, footer_top + 22),
-        footer,
-        font=small_font,
-        fill="#94a3b8",
-        anchor="mm",
-    )
+        footer = f"{footer}  ·  {context.elapsed.format(ms=f'{elapsed_ms:.0f}')}"
+    footer_width = _rich_width(footer, 17)
+    _draw_rich_text(draw, (width / 2 - footer_width / 2, footer_top + 12), footer, 17, "#94a3b8")
 
-    return _save_output_image(image, filename)
+    return _save_output_image(image, filename, context)
